@@ -633,8 +633,7 @@ class AvatarPipeline:
                         if not files or not files[0].get("id"):
                             raise RuntimeError("Slack did not confirm avatar upload")
                         file_id = files[0]["id"]
-                        receipt = {"file_id": file_id, "width": size, "height": size,
-                            "sha256": hashlib.sha256(Path(str(prefix) + "." + name + ".jpg").read_bytes()).hexdigest()}
+                        receipt = {"file_id": file_id, "width": size, "height": size}
                         def retain_upload(s):
                             # Preserve confirmed files even if consent changed while
                             # Slack was uploading, so cancellation can delete them.
@@ -660,6 +659,9 @@ class AvatarPipeline:
                 latest = s.get(COLLECTION, "job:" + job["_id"])
                 if latest.get("status") == "activated":
                     return
+                # A job resumed after an upgrade can carry an older upload receipt.
+                for name in ("avatar", "avatar512"):
+                    latest[name].pop("sha256", None)
                 latest.update(status="activated", job_end_time=ended, duration_seconds=duration)
                 s.put(COLLECTION, latest)
                 s.put(COLLECTION, {"_id": "current:" + member, "kind": "current", "revision": job["_id"],
