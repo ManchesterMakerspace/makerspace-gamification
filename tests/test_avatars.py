@@ -97,7 +97,10 @@ def test_generation_activation_notice_and_metrics(setup, capsys):
     ledger, store, api, slack, runtime, worker, pipeline, job, member = setup
     pipeline.generate(job)
     row = avatars.current(store, member)
-    assert row["avatar"]["file_id"] == "F_FULL" and row["avatar512"]["file_id"] == "F_SMALL"
+    generated = store.get("ledger_avatars", "job:" + job["_id"])
+    for name, file_id, size in (("avatar", "F_FULL", 1254), ("avatar512", "F_SMALL", 512)):
+        assert generated[name] == row[name] == {"file_id": file_id, "width": size, "height": size,
+                                               "permalink": "https://example.slack.com/files/" + file_id}
     assert row["job_end_time"] and row["duration_seconds"] >= 0
     assert row["token_usage"]["prompt_generation"]["total_tokens"] == 110
     assert '"slack_username": "maker"' in capsys.readouterr().out
@@ -118,12 +121,19 @@ def test_partial_upload_retries_without_inference(setup):
     with pytest.raises(OSError):
         pipeline.generate(job)
     assert avatars.current(store, member) is None
+    partial = store.get("ledger_avatars", "job:" + job["_id"])
+    assert "sha256" not in partial["avatar"]
+    partial["avatar"]["sha256"] = "a" * 64  # Receipt written by an older worker.
+    store.put("ledger_avatars", partial)
     worker.finish("ledger_outbox", job, "pending")
     retry = store.claim("ledger_outbox", kinds=["avatar_generate"])
     pipeline.generate(retry)
     assert runtime.generate.call_count == api.complete_with_usage.call_count == 1
     assert slack.files_upload_v2.call_count == 3
-    assert len(store.get("ledger_avatars", "job:" + job["_id"])["attempt_metrics"]) == 2
+    completed = store.get("ledger_avatars", partial["_id"])
+    assert len(completed["attempt_metrics"]) == 2
+    assert "sha256" not in completed["avatar"]
+    assert avatars.current(store, member)["avatar"] == completed["avatar"]
 
 
 def test_file_info_failure_keeps_confirmed_upload_id(setup):
