@@ -23,6 +23,7 @@ from .storage import connect, connect_database, enqueue, now
 from .slack_client import SlackCallDebugClient
 from .worker import Worker, ingest_mqtt
 from .anomaly.slack import ANOMALY_KINDS
+from . import suggestions
 
 
 CHANNEL_KINDS = ["remove", "invite", "provision_slot", "review_channel_invite", "intro_maintain"]
@@ -40,6 +41,8 @@ def periodic_reconcile_key(timestamp):
 
 def outbox_filters(queue):
     """Disjoint lanes: slow routine delivery cannot claim interactive/results work."""
+    if queue == "suggestions":
+        return {"kinds": suggestions.KINDS}
     if queue == "avatars":
         return {"kinds": AVATAR_KINDS}
     if queue == "homes":
@@ -50,7 +53,7 @@ def outbox_filters(queue):
         return {"kinds": RESULT_KINDS}
     if queue == "interactive":
         return {"kinds": INTERACTIVE_KINDS}
-    return {"exclude": CHANNEL_KINDS + RESULT_KINDS + INTERACTIVE_KINDS + HOME_KINDS + AVATAR_KINDS + ANOMALY_KINDS}
+    return {"exclude": CHANNEL_KINDS + RESULT_KINDS + INTERACTIVE_KINDS + HOME_KINDS + AVATAR_KINDS + ANOMALY_KINDS + suggestions.KINDS}
 
 
 def database_ledger():
@@ -147,11 +150,12 @@ def bootstrap(ledger, client):
 
 def main():
     parser = argparse.ArgumentParser(description="The Ledger")
-    parser.add_argument("action", choices=["init", "bootstrap", "serve", "worker", "reconcile", "dry-run", "prompt-matrix", "prepare-reads", "slack-check"])
+    parser.add_argument("action", choices=["init", "bootstrap", "serve", "worker", "reconcile", "dry-run", "suggestions-dry-run", "prompt-matrix", "prepare-reads", "slack-check"])
     parser.add_argument("--socket", action="store_true", help="For slack-check: open a temporary Socket Mode connection; stop normal ingress first")
+    parser.add_argument("--member", help="Rails member ID for suggestions-dry-run")
     parser.add_argument("--verify", action="store_true", help="Compare prepared optimized reads with legacy reads without sending messages")
     parser.add_argument("--port", type=int, default=3000)
-    parser.add_argument("--queue", choices=["all", "inbox", "outbox", "channels", "engagement", "results", "interactive", "avatars"], default="all")
+    parser.add_argument("--queue", choices=["all", "inbox", "outbox", "channels", "engagement", "results", "interactive", "avatars", "suggestions"], default="all")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     if args.action == "slack-check":
@@ -189,7 +193,22 @@ def main():
     ledger, composer, client = dependencies()
     ledger.store.ready()
     ledger.sources.ready()
-    if args.action == "init":
+    if args.action == "suggestions-dry-run":
+        if not args.member:
+            parser.error("--member is required for suggestions-dry-run")
+        worker = Worker(ledger, composer, client)
+        stamp = now()
+        owner = ledger.store.get(suggestions.COLLECTION, args.member) or {}
+        inspected = suggestions.inspect_member(worker, args.member, owner, stamp)
+        if not inspected:
+            print(json.dumps({"eligible": False}))
+            return
+        _, anchors, _, options, stats, chat = inspected
+        _, changed = suggestions.refresh_state(owner, inspected, stamp)
+        end = suggestions.candidates.expiration(options, stamp) if changed else owner["expiration"]
+        print(json.dumps({"eligible": True, "would_refresh": changed, "checkout_count": len(anchors), "selected": options,
+                          "slack_excerpt_count": len(chat), "expiration": end.isoformat(), **stats}))
+    elif args.action == "init":
         ledger.store.indexes()
         ledger.seed()
         ledger.backfill_sponsor_invitations()
@@ -218,9 +237,16 @@ def main():
             last_ticket_scan = 0
             last_home_scan = 0
             last_avatar_scan = None
+            last_suggestion_scan = None
             last_metrics = 0
             while not stop.is_set():
                 try:
+                    if queue == "suggestions" and not suggestions.enabled():
+                        stop.wait(5)
+                        continue
+                    if queue == "suggestions" and (last_suggestion_scan is None or time.monotonic() - last_suggestion_scan >= 60):
+                        last_suggestion_scan = time.monotonic()
+                        suggestions.schedule(ledger, now())
                     if time.monotonic() - last_metrics >= 60:
                         from .read_metrics import log_metrics
                         log_metrics()
@@ -256,7 +282,7 @@ def main():
                 except Exception as exc:
                     logging.warning("Worker queue %s unavailable: %s", queue, type(exc).__name__)
                     stop.wait(2)
-        queues = ["inbox", "outbox", "channels", "engagement", "results", "interactive", "homes", "avatars"] if args.queue == "all" else [args.queue, "homes"] if args.queue == "outbox" else [args.queue]
+        queues = ["inbox", "outbox", "channels", "engagement", "results", "interactive", "homes", "avatars", "suggestions"] if args.queue == "all" else [args.queue, "homes"] if args.queue == "outbox" else [args.queue]
         threads = [Thread(target=run, args=(q,), name=q, daemon=True) for q in queues]
         for thread in threads:
             thread.start()

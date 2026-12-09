@@ -133,6 +133,8 @@ class MongoStore:
             raise RuntimeError("The Ledger requires MongoDB replica-set transactions")
 
     def indexes(self):
+        self.db.ledger_checkout_suggestions.create_index("expiration")
+        self.db.ledger_context.create_index([("kind", 1), ("slack_id", 1), ("at", -1)])
         self.db.ledger_participants.create_index("member_id", unique=True)
         self.db.ledger_avatars.create_index([("kind", 1), ("member_id", 1), ("status", 1)])
         self.db.ledger_inbox.create_index([("status", 1), ("available_at", 1)])

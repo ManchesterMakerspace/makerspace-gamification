@@ -1,5 +1,7 @@
 # Separate Mongo connections and restricted roles
 
+The [checkout suggestions worker](CHECKOUT_SUGGESTIONS.md) adds source `find` on `tool_checkout_requests`, `tool_groups`, `eventbrite_events` and `eventbrite_attendees`. It uses narrow projections and writes only through `LEDGER_URI`. The `ledger_checkout_suggestions` owner has a string member key, regular expiration index and the optional DM receipt. `ledger_context` keeps author/channel/message addresses with its existing TTL, with an index on `(kind, slack_id, at descending)`. Grant WelcomePi `find` on the owner collection separately. See [the role example](../examples/mongodb-roles.js).
+
 [Once-ever introductions](INTRODUCTIONS.md) reuse `ledger_relationships`,
 `ledger_catalog`, `ledger_inbox`, and `ledger_outbox`; no collection or role grant
 is added. `ledger init` adds a `(kind, slack_id)` relationship index. Member,

@@ -82,7 +82,7 @@ def test_manifest_event_coverage_interactions_and_bot_permissions():
         'conversations_members': {'groups:read', 'channels:read'}, 'conversations_create': {'groups:write'},
         'conversations_invite': {'groups:write'}, 'conversations_kick': {'groups:write', 'channels:manage'},
         'conversations_open': {'im:write'}, 'conversations_replies': {'groups:history', 'channels:history'},
-        'conversations_history': {'im:history'},  # Introduction receipt recovery reads only the bound DM.
+        'conversations_history': {'im:history', 'groups:history', 'channels:history'},  # Bound DM receipts and joined-channel suggestions.
         'files_upload_v2': {'files:write'}, 'files_info': {'files:read'}, 'files_delete': {'files:write'},
         'chat_postMessage': {'chat:write'}, 'chat_getPermalink': set(),
         'chat_update': {'chat:write'}, 'chat_delete': {'chat:write'},

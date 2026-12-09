@@ -20,7 +20,7 @@ from .prompt_library import (AUDIENCES, METRICS, TYPES, library_template, normal
 DEFAULT_MODEL = "nvidia/Qwen3.8-27B-NVFP4"
 PROMPT_RECENT_COUNT = 2
 log = logging.getLogger(__name__)
-SHORT_PROFILES = {"receipt": 128, "summary": 128, "guidance": 256, "community_count": 96}
+SHORT_PROFILES = {"receipt": 128, "summary": 128, "guidance": 256, "community_count": 96, "checkout_suggestion": 192}
 
 
 class ChatTransportError(OSError):

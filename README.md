@@ -1,5 +1,7 @@
 # The Ledger
 
+[Checkout suggestions](docs/CHECKOUT_SUGGESTIONS.md) explains nightly recommendations for all paid-up members, the local WelcomePi display and the optional editable Slack DM.
+
 An opt-in Slack world system for makerspace members. The journey is **learn → make → receive feedback → demonstrate competence → teach and contribute**. XP makes progress visible; it cannot replace clearance, breadth, mentoring, or service requirements.
 
 The implementation is a Python Slack Bolt application with durable Mongo inbox/outbox workers, a vLLM Chat Completions composer, and MQTT reconciliation. Rails and React collections remain read-only. No game rank grants tool access or administrative authority.

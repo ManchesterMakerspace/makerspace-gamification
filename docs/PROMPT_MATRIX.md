@@ -1,5 +1,7 @@
 # Prompt Matrix Template: design and operation
 
+Version 54 adds [checkout suggestion](CHECKOUT_SUGGESTIONS.md) eligibility, observation and display limits. Reload the updated text when using a Google Doc override.
+
 Version 53 adds [once-ever introductions](INTRODUCTIONS.md) for never-joined active
 members: future first non-Facilities checkout or observed expiry renewal, with no
 checkout requirement for renewal. Python handles replies, explicit consent,
