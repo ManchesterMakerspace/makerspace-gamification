@@ -10,7 +10,7 @@ from string import Formatter
 TYPES = ["onboarding", "return", "opt_out", "invitation", "checkout_earned", "checkout_granted", "volunteer_credit",
          "kudos", "recruitment", "rank_up", "shop_complete", "boss", "stewardship", "challenge", "first_build",
          "develop_mentor", "mentoring", "correction", "conversation", "community_count", "status", "delivery", "project", "quest", "avatar",
-         "anomaly_explain", "anomaly_propose"]
+         "anomaly_explain", "anomaly_propose", "checkout_suggestion"]
 AUDIENCES = ["member", "shared", "recipient", "nonparticipant"]
 VARIABLES = {
     "member_full_name", "member_slack_id", "member_mention", "current_rank", "old_rank", "new_rank",
@@ -22,6 +22,8 @@ VARIABLES = {
     "message_type", "audience", "audience_instruction", "facts",
     "accepter_full_name", "ledger_chat_mention",
 }
+# Private membership context is available only in checkout recommendation templates.
+SUGGESTION_VARIABLES = {"first_name", "join_date", "continuous_membership_months", "months_estimated"}
 # Only these event fields can enter the model, including the legacy {facts} placeholder.
 FACT_KEYS = VARIABLES - {"facts", "audience_instruction"} | {
     "member", "rank", "shop", "tool", "title", "milestone", "request", "xp", "metrics", "achievements",
@@ -74,6 +76,8 @@ def variables_for(facts, kind, audience, instruction=""):
     values["member_mention"] = f"<@{uid}>" if isinstance(uid, str) and re.fullmatch(r"[UW][A-Z0-9]+", uid) else None
     recipient_uid = values["recipient_slack_id"]
     values["recipient_mention"] = f"<@{recipient_uid}>" if isinstance(recipient_uid, str) and re.fullmatch(r"[UW][A-Z0-9]+", recipient_uid) else None
+    if kind == "checkout_suggestion":
+        values.update({key: facts.get(key) for key in SUGGESTION_VARIABLES})
     values.update(message_type=kind, audience=audience, audience_instruction=instruction, facts=safe)
     return values
 
@@ -82,7 +86,7 @@ def fields_in(text):
     fields = set()
     for _, field, spec, conversion in Formatter().parse(text):
         if field is not None:
-            if field not in VARIABLES or spec or conversion:
+            if field not in VARIABLES | SUGGESTION_VARIABLES or spec or conversion:
                 raise ValueError(f"Unsupported prompt variable: {field}. Use documented names without formatting or attribute access.")
             fields.add(field)
     return fields
@@ -124,8 +128,9 @@ def validate_template(template, minimum=1):
             type(max_tokens) is not int or not 32 <= max_tokens <= 1024):
         raise ValueError("Use temperature 0–2 and 32–1,024 tokens")
     variations = template.get("variations")
-    if not isinstance(variations, list) or not minimum <= len(variations) <= 20:
-        raise ValueError(f"Provide {minimum}–20 prompt variations")
+    maximum = 32 if template["type"] == "checkout_suggestion" else 20
+    if not isinstance(variations, list) or not minimum <= len(variations) <= maximum:
+        raise ValueError(f"Provide {minimum}–{maximum} prompt variations")
     ids = set()
     for variation in variations:
         if not isinstance(variation, dict):
@@ -137,8 +142,9 @@ def validate_template(template, minimum=1):
         for key in ("personality", "attitude", "system", "user"):
             if not isinstance(variation.get(key), str) or not variation[key].strip() or len(variation[key]) > (8000 if key in ("system", "user") else 200):
                 raise ValueError(f"Invalid variation {key}")
-        fields_in(variation["system"])
-        fields_in(variation["user"])
+        fields = fields_in(variation["system"]) | fields_in(variation["user"])
+        if template["type"] != "checkout_suggestion" and fields & SUGGESTION_VARIABLES:
+            raise ValueError("Private membership variables are available only to checkout suggestions")
     return template
 
 

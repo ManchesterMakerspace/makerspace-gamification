@@ -13,7 +13,8 @@ var LedgerMongoRoles = (() => {
   // checkout_approvers is a reconciliation trigger only. cards/checkins are
   // internal arrival reads, never collections exposed to conversation tools.
   const sourceCollections = [
-    "members", "slack_users", "shops", "tools", "tool_checkouts",
+    "members", "slack_users", "shops", "tools", "tool_checkouts", "tool_checkout_requests", "tool_groups",
+    "eventbrite_attendees", "eventbrite_events",
     "volunteer_credits", "volunteer_tasks", "volunteer_events", "earned_memberships", "groups", "checkins", "cards",
     "fix_tickets", "fix_ticket_events",
   ];
@@ -21,12 +22,12 @@ var LedgerMongoRoles = (() => {
     "ledger_participants", "ledger_relationships", "ledger_rulesets",
     "ledger_catalog", "ledger_evidence", "ledger_awards", "ledger_quests",
     "ledger_projects", "ledger_channels", "ledger_message_templates",
-    "ledger_inbox", "ledger_outbox", "ledger_context", "ledger_files", "ledger_homes", "ledger_avatars",
+    "ledger_inbox", "ledger_outbox", "ledger_context", "ledger_files", "ledger_homes", "ledger_avatars", "ledger_checkout_suggestions",
   ];
   // Exactly the collections where MongoStore.indexes() calls create_index().
   const indexedCollections = new Set([
     "ledger_participants", "ledger_inbox", "ledger_outbox", "ledger_evidence",
-    "ledger_awards", "ledger_context", "ledger_relationships", "ledger_quests", "ledger_catalog", "ledger_avatars",
+    "ledger_awards", "ledger_context", "ledger_relationships", "ledger_quests", "ledger_catalog", "ledger_avatars", "ledger_checkout_suggestions",
   ]);
 
   function buildRoles(sourceDatabase = "makerauth", ledgerDatabase = "makerauth") {

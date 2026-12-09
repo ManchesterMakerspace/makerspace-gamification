@@ -152,6 +152,8 @@ def test_role_grants_match_actual_collections_deletes_and_indexes():
                 else:
                     raise AssertionError('Unresolved index collection')
     from ledger.query_tools import PROJECTIONS
+    from ledger.sources import SUGGESTION_FIELDS
+    sources.update(SUGGESTION_FIELDS)
     sources.update(PROJECTIONS)
     read_role = definition("mongosh", "source")
     write_role = definition("mongosh", "ledger")

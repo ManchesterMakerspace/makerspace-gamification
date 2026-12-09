@@ -1,5 +1,7 @@
 # Deployment, pilot, and rollback
 
+The [checkout suggestion runbook](CHECKOUT_SUGGESTIONS.md#deploy-and-check) covers `ledger-suggestions`, its default midnight Eastern scan, read grants, rollout, dry-run and disable switch.
+
 ## Before installation
 
 1. Deploy the sibling ChangeStream2MQTT Ledger-prefix exclusion before any Ledger data is written. Run its existing test suite with `python -m unittest -q`.

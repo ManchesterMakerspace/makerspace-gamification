@@ -692,6 +692,11 @@ class Worker:
 
     def event(self, event, key, attempts=1):
         kind = event.get("type")
+        if kind == "message" and event.get("thread_ts") and not event.get("subtype"):
+            from .suggestions import enabled as suggestions_enabled
+            from .suggestion_history import live_event
+            if suggestions_enabled():
+                live_event(self.ledger, event)
         from .introductions import event as introduction_event
         if introduction_event(self, event):
             return "introduction_handled"
@@ -1719,6 +1724,9 @@ class Worker:
     def outbox(self, job):
         p = job["payload"]
         kind = job["kind"]
+        if kind.startswith("suggestion_"):
+            from .suggestions import process
+            return process(self, job)
         if kind in ("intro_send", "intro_maintain"):
             from .introductions import maintain, send
             return send(self, job) if kind == "intro_send" else maintain(self, p["member_id"])
@@ -1883,7 +1891,7 @@ class Worker:
             generation = participant.get("consent_generation", 0)
             if generation != p["consent_generation"]:
                 raise Denied("Observation settings changed.")
-            text = "Observation is on by default for eligible members, whether or not you join The Ledger, after receiving this notice. The System observes only new messages in configured Ledger channels, kudos issuance metadata, and verified volunteer activity. DMs and original kudos text are excluded. Suggestions are audit-only: they do not change XP or ranks or send recognition messages. To opt out, use /ledger preferences and uncheck Allow observation. Game participation and arrival mentions are separate. Ask staff about the audit process."
+            text = "Observation is on by default for eligible members, whether or not you join The Ledger. After this notice, engagement proposals can use new messages in configured Ledger channels, kudos issuance metadata, and verified volunteer activity. DMs and original kudos text are excluded. Engagement proposals are audit-only: they do not change XP or ranks or send recognition messages. Checkout suggestions use your own posts and replies from the past 30 days in any channel The Ledger has joined, including private channels. Disable observation to exclude Slack activity. Checkouts and completed volunteer work still inform suggestions. Your paragraph can appear on WelcomePi after a local fob tap. Use /ledger suggestions to request it privately. To opt out, use /ledger preferences and uncheck Allow observation. Game participation and arrival mentions are separate. Ask staff about the audit process."
             dm = self.slack.conversations_open(users=uid)["channel"]["id"]
             self.assert_live_job(job)
             latest = self.ledger.preference_profile(member_id)

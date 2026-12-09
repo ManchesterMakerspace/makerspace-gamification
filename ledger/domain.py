@@ -856,6 +856,9 @@ class Ledger:
             p.update(preferences=preferences, revision=p["revision"] + 1,
                      observation_generation=p.get("observation_generation", 0) + 1)
             d.save_preference_profile(p)
+            if observation_changed and not observation:
+                from .suggestions import invalidate_chat
+                invalidate_chat(d, member_id)
             from .avatars import cancel, request, retire
             if not preferences.get("avatars", True) or remove_reference or observation_changed:
                 cancel(d, member_id)

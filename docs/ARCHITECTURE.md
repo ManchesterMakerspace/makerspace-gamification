@@ -1,5 +1,7 @@
 # Architecture and contracts
 
+The [checkout recommendation pipeline](CHECKOUT_SUGGESTIONS.md) reads the existing portal and Slack sources on its own queue. `ledger_checkout_suggestions` is the latest-only read contract for WelcomePi and owner of the optional editable DM receipt.
+
 ```mermaid
 flowchart LR
     Slack[Slack events, commands, modals] --> Tunnel[Cloudflare HTTPS / cloudflared]

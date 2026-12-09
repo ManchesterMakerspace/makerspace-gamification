@@ -1,5 +1,7 @@
 # Slack application manifest and installation
 
+Use `/ledger suggestions` to receive your current checkout recommendation by DM. Future revisions edit the same message. `/ledger suggestions stop` stops updates. Both are independent of game opt-in. These [recommendations](CHECKOUT_SUGGESTIONS.md) can draw on your own recent messages in joined public and private channels while observation is on. They never quote channel text on WelcomePi. `/ledger preferences` controls observation.
+
 Optional [once-ever introductions](INTRODUCTIONS.md) ask eligible never-joined
 members about RPGs, then offer the existing explicit consent form. Both stages
 allow 14 days; closing the modal does not reset its deadline. Decline/timeout

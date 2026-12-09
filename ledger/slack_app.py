@@ -116,6 +116,11 @@ class SlackUI:
             return
         actor = self.actor(body)
         command, text = body["command"], body.get("text", "").strip()
+        if command == "/ledger" and text in ("suggestions", "suggestions stop"):
+            from .suggestions import request
+            request(self.ledger, actor, raw_actor, hashlib.sha256(body["trigger_id"].encode()).hexdigest(),
+                    stop=text.endswith(" stop"))
+            return "Suggestion updates stopped." if text.endswith(" stop") else "Your suggestion will be in your DM with The Ledger. Use /ledger suggestions stop to stop updates."
         if command == "/ledger" and text in ("join", "opt-in"):
             return self.open(client, body, self.join_view(actor))
         if command == "/ledger" and text in ("leave", "opt-out"):
@@ -723,8 +728,11 @@ def build_app(ui, token, signing_secret, team_id, bot_id, client=None):
     @app.command(re.compile(r"^/(?:ledger(?:-skills|-quests|-mentor|-project|-admin|-anomaly)?|kudos)$"))
     def commands(ack, body, client):
         try:
-            ui.command(body, client)
-            ack()
+            result = ui.command(body, client)
+            if isinstance(result, str) and body.get("command") == "/ledger" and body.get("text", "").strip() in ("suggestions", "suggestions stop"):
+                ack(response_type="ephemeral", text=result)
+            else:
+                ack()
         except (ValueError, KeyError, TypeError) as error:
             ack(response_type="ephemeral", text=str(error))
 
