@@ -134,16 +134,18 @@ def request(ledger, member, uid, request_key, stop=False):
     ledger.store.atomic(bind)
 
 
-def available_classes(worker, clock):
-    saved = getattr(worker, "_suggestion_classes", None)
+def available_classes(worker, clock, introductory):
+    cache = getattr(worker, "_suggestion_classes", None) or {}
+    saved = cache.get(introductory)
     if saved and monotonic_time.monotonic() < saved[0]:
         return saved[1]
     try:
-        classes = candidates.feed(clock)
+        classes = candidates.feed(clock, introductory)
     except (requests.RequestException, OSError, ValueError) as exc:
         LOG.warning("suggestion_classes unavailable error=%s", type(exc).__name__)
         classes = []
-    worker._suggestion_classes = (monotonic_time.monotonic() + (300 if classes else 60), classes)
+    cache[introductory] = (monotonic_time.monotonic() + (300 if classes else 60), classes)
+    worker._suggestion_classes = cache
     return classes
 
 
@@ -164,12 +166,12 @@ def inspect_member(worker, member, row, clock):
         anchors = [str(recent["_id"])]
     tool_ids = [r.get("tool_id") for r in valid if str(r["_id"]) in anchors]
     names = [name for r in src.tools_by_id(tool_ids, ["name"]).values() if (name := candidates.label(r.get("name")))]
-    classes = available_classes(worker, clock)
     chat = []
     def interests(relevant):
         chat.extend(history.excerpts(worker, member, clock, relevant))
         return chat
-    options, stats = candidates.choices(src, member, rows, anchors, classes, clock, interests)
+    options, stats = candidates.choices(src, member, rows, anchors,
+                                       lambda introductory: available_classes(worker, clock, introductory), clock, interests)
     return member_context(profile), anchors, names, options, stats, chat
 
 

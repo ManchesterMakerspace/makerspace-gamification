@@ -10,10 +10,10 @@
  */
 var LedgerMongoRoles = (() => {
   // Collections actually queried by the current source adapter/call sites.
-  // checkout_approvers is a reconciliation trigger only. cards/checkins are
-  // internal arrival reads, never collections exposed to conversation tools.
+  // cards/checkins are internal arrival reads, never collections exposed to conversation tools.
   const sourceCollections = [
     "members", "slack_users", "shops", "tools", "tool_checkouts", "tool_checkout_requests", "tool_groups",
+    "checkout_approvers", "checkout_approver_requests",
     "eventbrite_attendees", "eventbrite_events",
     "volunteer_credits", "volunteer_tasks", "volunteer_events", "earned_memberships", "groups", "checkins", "cards",
     "fix_tickets", "fix_ticket_events",
