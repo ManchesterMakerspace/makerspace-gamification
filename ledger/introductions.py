@@ -11,7 +11,7 @@ from slack_sdk.errors import SlackApiError
 
 from .domain import Denied, Ledger
 from .messages import button, section
-from .sources import object_id, sid
+from .sources import facilities_shop_id, object_id, sid
 from .storage import enqueue, now
 
 log = logging.getLogger(__name__)
@@ -117,17 +117,18 @@ def _facilities(sources):
         if len(rows) != 1:
             raise ValueError("LEDGER_FACILITIES_SHOP_ID does not identify a source shop")
         return sid(rows[0]["_id"])
-    matches, cursor = [], None
+    shops, cursor = [], None
     while True:
         query = {"_id": {"$gt": cursor}} if cursor else {}
         page = sources.bounded("shops", query, ["name"], PAGE_SIZE)
-        matches.extend(sid(s["_id"]) for s in page if str(s.get("name", "")).strip().casefold() == "facilities")
+        shops.extend(page)
         if len(page) < PAGE_SIZE:
             break
         cursor = page[-1]["_id"]
-    if len(matches) != 1:
+    facilities = facilities_shop_id(shops)
+    if facilities is None:
         raise ValueError("Automatic introductions require one unambiguous Facilities shop")
-    return matches[0]
+    return facilities
 
 
 def schedule_scan(ledger, trigger):

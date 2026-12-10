@@ -36,7 +36,7 @@ def one(w, kind):
 def test_nightly_coalesces_real_grants_without_game_subscription_or_slack(env, monkeypatch):
     ledger, store, src, _, api, slack = env
     monkeypatch.setenv("LEDGER_OBSERVATION", "false")
-    monkeypatch.setattr(c, "feed", lambda _: [])
+    monkeypatch.setattr(c, "feed", lambda *_: [])
     stamp = now()
     src.data["slack_users"] = []
     member = src.data["members"][0]
@@ -148,11 +148,12 @@ def test_verified_task_and_sanitized_tool_interest_change_the_selection(env):
 
 
 def test_revalidation_replaces_a_class_that_lost_its_last_ticket(env, monkeypatch):
-    ledger, store, _, _, _, _ = env
+    ledger, store, src, _, _, _ = env
+    src.data["tool_checkouts"] = [checkout(500, 311, now())]
     w = worker(env)
     name = "Electronics 102"
     classes = [dict(kind="class", id="a", name=name, exact_title=name, date=(now()+timedelta(days=3)).date().isoformat())]
-    monkeypatch.setattr(c, "feed", lambda _: classes.copy())
+    monkeypatch.setattr(c, "feed", lambda *_: classes.copy())
     s.request(ledger, MEMBER, "U1", "manual")
     one(w, "suggestion_generate")
     saved = store.get(s.COLLECTION, MEMBER)
@@ -168,7 +169,7 @@ def test_revalidation_replaces_a_class_that_lost_its_last_ticket(env, monkeypatc
 
 def test_request_without_checkouts_is_idempotent_and_updates_one_dm(env, monkeypatch):
     ledger, store, src, _, _, slack = env
-    monkeypatch.setattr(c, "feed", lambda _: [])
+    monkeypatch.setattr(c, "feed", lambda *_: [])
     w = worker(env)
     s.request(ledger, MEMBER, "U1", "a")
     s.request(ledger, MEMBER, "U1", "a")
@@ -254,7 +255,7 @@ def test_joined_history_replies_and_opt_out_intervals(env, monkeypatch):
 
 def test_ambiguous_slack_post_recovered_by_receipt_without_duplicate(env, monkeypatch):
     ledger, store, _, _, _, slack = env
-    monkeypatch.setattr(c, "feed", lambda _: [])
+    monkeypatch.setattr(c, "feed", lambda *_: [])
     w = worker(env)
     s.request(ledger, MEMBER, "U1", "ask")
     one(w, "suggestion_generate")
@@ -274,7 +275,7 @@ def test_ambiguous_slack_post_recovered_by_receipt_without_duplicate(env, monkey
 def test_turning_observation_off_expires_existing_slack_derived_text(env, monkeypatch):
     ledger, store, _, _, _, _ = env
     w = worker(env)
-    monkeypatch.setattr(c, "feed", lambda _: [])
+    monkeypatch.setattr(c, "feed", lambda *_: [])
     store.put(s.COLLECTION, {"_id":MEMBER, "paragraph":"Old paragraph.", "used_slack":True,
                              "expiration":now()+timedelta(days=1), "dm":{"enabled":False, "ts":"4.50"}})
     ledger.preferences(MEMBER, False, False)
@@ -304,12 +305,18 @@ def test_real_sources_and_transactional_owner_with_parallel_requests(env, monkey
         for name, rows in fixture.data.items():
             if rows:
                 source_db[name].insert_many(deepcopy(rows))
-        source_db.tool_checkouts.insert_one(checkout(901, 311, now()-timedelta(hours=1)))
+        source_db.tool_checkouts.insert_many([checkout(901, 311, now()-timedelta(hours=1)),
+                                              checkout(902, 312, now()-timedelta(days=4)),
+                                              checkout(903, 313, now()-timedelta(days=4))])
+        source_db.checkout_approvers.insert_one({"member_id": oid(1), "tool_ids": [str(oid(311))]})
+        source_db.tool_checkout_requests.insert_many([{"member_id": oid(i+2), "tool_id": oid(tool), "status": "open"}
+                                                     for i, tool in enumerate([312, 313, 313])])
+        source_db.checkout_approver_requests.insert_one({"member_id": oid(1), "tool_id": oid(313), "status": "open"})
         ledger = Ledger(store, Sources(source_db))
         ledger.seed()
         w = Worker(ledger, Composer(store, api), slack, bot_id="UBOT")
         monkeypatch.setenv("LEDGER_OBSERVATION", "false")
-        monkeypatch.setattr(c, "feed", lambda _: [])
+        monkeypatch.setattr(c, "feed", lambda *_: [])
         s.schedule(ledger, now())
         one(w, "suggestion_scan")
         one(w, "suggestion_generate")
@@ -321,7 +328,17 @@ def test_real_sources_and_transactional_owner_with_parallel_requests(env, monkey
         doc = store.get(s.COLLECTION, MEMBER)
         assert doc["checkout_ids"] == [str(oid(901))] and doc["dm"]["ts"] == "123.456"
         assert doc["revision"] == 1 and slack.chat_postMessage.call_count == 1
+        assert doc["recommendations"][0] == {"kind": "approver", "id": str(oid(312)), "name": "Tool1-2"}
+        assert "checkout approver for Tool1-2" in doc["paragraph"]
         assert "expireAfterSeconds" not in store.db[s.COLLECTION].index_information()["expiration_1"]
+
+        future_date = datetime.combine(now().date() + timedelta(days=45), datetime.min.time(), UTC)
+        source_db.volunteer_events.insert_one({"title": "Shop cleanup", "event_date": future_date, "status": "open"})
+        newcomer = str(oid(2))
+        s.request(ledger, newcomer, "U2", "first")
+        one(w, "suggestion_generate")
+        text = store.get(s.COLLECTION, newcomer)["paragraph"]
+        assert f"Shop cleanup on {future_date:%B} {future_date.day}, {future_date.year}" in text
     finally:
         client.drop_database(source_db.name)
         client.drop_database(db_name)

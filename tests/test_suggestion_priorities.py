@@ -1,0 +1,185 @@
+from datetime import datetime, timedelta, timezone
+import json
+
+import pytest
+
+from conftest import oid
+from ledger import suggestion_candidates as c, suggestions as s
+from ledger.storage import now
+from ledger.suggestion_text import compose, sentences
+from test_suggestions import MEMBER, checkout, one
+from test_worker import worker
+
+
+def listing(name, start, tickets):
+    return {"name": name, "eventbrite_id": name, "starts_at": start.isoformat(), "source": "Eventbrite",
+            "status": "live", "tickets_remaining": tickets}
+
+
+def event(number, title, day, **fields):
+    return {"_id": oid(number), "title": title, "event_date": datetime.combine(day, datetime.min.time(), timezone.utc),
+            "status": "open", **fields}
+
+
+def test_invite_for_highest_demand_within_the_members_approval_scope(env):
+    _, _, src, *_ = env
+    at = datetime(2026, 12, 9, 15, tzinfo=timezone.utc)
+    person = src.data["members"][0]
+    person.update(role="resource_manager", resource_manager_shop_ids=[str(oid(203))])
+    src.data["checkout_approvers"] = [dict(_id=oid(810), member_id=oid(1), shop_ids=[str(oid(205))],
+                                            tool_ids=[str(oid(t)) for t in (311, 321, 331, 351)])]
+    rows = [checkout(500+i, t, at) for i, t in enumerate((311, 312, 313, 322, 332, 342, 352))]
+    rows.extend([checkout(520, 314, at, superseded_by_id=oid(500)), checkout(521, 323, at, expires_on=at-timedelta(days=1)),
+                 checkout(522, 324, at, revoked_at=at)])
+    demand = {312: 2, 322: 3, 313: 4, 332: 5, 342: 6, 352: 7, 311: 8, 314: 9, 323: 9, 324: 9, 353: 9}
+    requests = [dict(_id=oid(10000 + t*10 + i), status="open", tool_id=oid(t), member_id=oid(2+i))
+                for t, count in demand.items() for i in range(count)]
+    requests.extend(dict(_id=oid(900+i), status="approved", tool_id=oid(312)) for i in range(5))
+    src.data["tool_groups"] = [dict(_id=oid(880), included_tool_ids=[str(oid(312))])]
+    requests.extend(dict(_id=oid(910+i), status="open", tool_group_id=oid(880)) for i in range(5))
+    src.data["tool_checkout_requests"] = requests
+    src.data["checkout_approver_requests"] = [dict(_id=oid(820), member_id=oid(1), tool_id=oid(313), status="open")]
+
+    def invites():
+        options, _ = c.choices(src, MEMBER, rows, [], [], at)
+        return [o for o in options if o["kind"] == "approver"]
+
+    assert invites() == [{"kind": "approver", "id": str(oid(322)), "name": "Tool2-2"}]
+    assert all("checkout approver for Tool2-2" in text for text in sentences(invites())[0])
+    next(r for r in requests if r.get("tool_id") == oid(322))["status"] = "approved"
+    assert invites()[0]["id"] == str(oid(312))  # two pending requests each
+    src.data["checkout_approver_requests"][0]["status"] = "declined"
+    assert invites()[0]["id"] == str(oid(313))
+    for role in ("admin", "board_member"):
+        person["role"] = role
+        assert invites() == []
+    person["role"] = "member"
+    assert invites()[0]["id"] == str(oid(332))  # a stale RM tag alone conveys no authority
+    src.data["tool_checkout_requests"] = []
+    assert invites() == []
+
+
+def test_nightly_facilities_suggestion_rechecks_attendance_tickets_and_the_next_event(env, monkeypatch):
+    ledger, store, src, _, api, _ = env
+    w = worker(env)
+    at = now()
+    today = at.astimezone(c.EASTERN).date()
+    monkeypatch.setenv("LEDGER_OBSERVATION", "false")
+    monkeypatch.setenv("LEDGER_FACILITIES_SHOP_ID", str(oid(201)))  # this shop was renamed
+    src.data["tool_checkouts"] = [checkout(500, 311, at-timedelta(hours=1)),
+                                  checkout(501, 321, at, expires_on=at-timedelta(days=2))]
+    start = at + timedelta(days=45)
+    intro = listing("Introductory Sewing", start, 3)
+    listings = [listing("Wood 101", at+timedelta(days=1), 4), listing("Intro to Metal", at+timedelta(days=2), 1),
+                listing("Wood 201", at+timedelta(days=3), 8), listing("Laser 101", at+timedelta(days=4), 0),
+                listing("Intro to Glass", at+timedelta(days=5), None), intro]
+    listings[2]["summary"] = "Intro to a new technique"
+    src.data["eventbrite_attendees"] = [dict(_id=oid(600+i), member_id=oid(1), organization_id="org", event_id=str(i))
+                                        for i in range(2)]
+    src.data["eventbrite_events"] = [dict(_id=oid(610+i), organization_id="org", eventbrite_id=str(i),
+                                          name=name, starts_at=when)
+                                     for i, (name, when) in enumerate([("Wood 101", at-timedelta(days=3)),
+                                                                        ("Intro to Metal", at+timedelta(days=2))])]
+    next_event = today + timedelta(days=38)
+    src.data["volunteer_events"] = [
+        event(700, "Setup today", today), event(701, "Registered already", today+timedelta(days=1), attendee_ids=[oid(1)]),
+        event(702, "Trained helpers", today+timedelta(days=2), prerequisite_tool_ids=[str(oid(322))]),
+        event(703, "Cancelled cleanup", today+timedelta(days=3), status="closed"),
+        event(704, "Donation sorting", next_event),
+        event(705, "Orientation cleanup", next_event+timedelta(days=1), shop_id=oid(201))]
+    queries = []
+    def public(params):
+        queries.append(params)
+        return listings
+    monkeypatch.setattr(c, "public_events", public)
+    s.schedule(ledger, at)
+    one(w, "suggestion_scan")
+    one(w, "suggestion_generate")
+    def saved():
+        return store.get(s.COLLECTION, MEMBER)
+    def refresh(key):
+        w._suggestion_classes = None
+        s.queue(store, "suggestion_generate", MEMBER, key)
+        one(w, "suggestion_generate")
+        return saved()
+    assert saved()["generation"]["outcome"] == "fallback"
+    assert "Introductory Sewing" in saved()["paragraph"] and "selling out fast" not in saved()["paragraph"]
+    assert "Donation sorting" not in saved()["paragraph"]
+    assert {q["name"] for q in queries} == {"101", "intro"}
+    assert all(q["max_days"] > 45 and q["min_tickets_remaining"] == 1 for q in queries)
+
+    # The model can pick any supplied wording. Both forms must carry the scarcity notice.
+    def choose(messages, *args, **kwargs):
+        groups = json.loads(messages[1]["content"].splitlines()[-1])["sentence_groups"]
+        return json.dumps([g[-1] for g in groups])
+    api.complete.side_effect = choose
+    intro["tickets_remaining"] = 2
+    scarce = refresh("two")
+    assert scarce["generation"]["outcome"] == "generated"
+    assert "Introductory Sewing" in scarce["paragraph"] and "selling out fast" in scarce["paragraph"]
+    intro["tickets_remaining"] = 1
+    assert refresh("one")["revision"] == scarce["revision"]
+    intro["tickets_remaining"] = 0
+    api.complete.side_effect = None
+    fallback = refresh("none")
+    assert fallback["generation"]["outcome"] == "fallback" and "Introductory Sewing" not in fallback["paragraph"]
+    assert f"Donation sorting on {next_event:%B} {next_event.day}, {next_event.year}" in fallback["paragraph"]
+    assert "volunteer" in fallback["paragraph"].lower() and "selling out fast" not in fallback["paragraph"]
+    assert not store.select("ledger_outbox", {"kind": "suggestion_delivery"})
+
+
+@pytest.mark.parametrize(("held_tool", "introductory"), [(None, True), (311, True), (321, False), (999, False)])
+def test_current_checkout_scope_uses_the_shop_even_when_a_tool_is_out_of_service(env, monkeypatch, held_tool, introductory):
+    _, _, src, *_ = env
+    monkeypatch.delenv("LEDGER_FACILITIES_SHOP_ID", raising=False)
+    src.data["shops"][0]["name"] = " Facilities "
+    src.data["tools"][4]["out_of_service"] = True
+    at = now()
+    seen = []
+    rows = [] if held_tool is None else [checkout(500, held_tool, at)]
+    c.choices(src, MEMBER, rows, [], lambda intro: seen.append(intro) or [], at)
+    assert seen == [introductory]
+
+
+def test_intro_feed_cache_is_separate_and_same_day_classes_expire_at_start(env, monkeypatch):
+    _, _, src, *_ = env
+    w = worker(env)
+    at = datetime(2026, 12, 9, 15, tzinfo=timezone.utc)
+    starts = at + timedelta(hours=2)
+    calls = []
+    def public(params):
+        calls.append(params)
+        return [listing("Wood 201", at + timedelta(days=1), 6), listing("Intro to Wood 101", starts, 1),
+                listing("Wood 1010", at + timedelta(hours=1), 1)]
+    monkeypatch.setattr(c, "public_events", public)
+    regular = s.available_classes(w, at, False)
+    assert len(calls) == 1 and calls[0]["max_days"] == 31 and any(o["name"] == "Wood 201" for o in regular)
+    classes = s.available_classes(w, at, True)
+    assert [row["name"] for row in classes] == ["Intro to Wood 101"]
+    assert len(calls) == 3 and s.available_classes(w, at, False) is regular
+    options, _ = c.choices(src, MEMBER, [], [], classes, at)
+    assert options[0]["name"] == "Intro to Wood 101" and c.expiration(options, at) == starts
+    assert all("selling out fast" in sentence for sentence in sentences(options)[0])
+    after, _ = c.choices(src, MEMBER, [], [], classes, starts)
+    assert all(o["kind"] != "class" for o in after)
+
+
+@pytest.mark.parametrize("working_title", ["101", "intro"])
+def test_an_available_class_survives_a_partial_calendar_outage(monkeypatch, working_title):
+    at = now()
+    def public(params):
+        if params["name"] != working_title:
+            raise ValueError("Class feed unavailable")
+        return [listing("Laser 101" if working_title == "101" else "Introducing the Laser Cutter", at + timedelta(days=1), 2)]
+    monkeypatch.setattr(c, "public_events", public)
+    assert len(c.feed(at, introductory=True)) == 1
+
+
+def test_fallback_fits_four_opportunities_with_maximum_length_names(env):
+    _, store, _, composer, *_ = env
+    options = [dict(kind=k, name=k.ljust(85, "x"), date="2027-09-30", followup=True)
+               for k in ("approver", "tool", "class", "volunteer")]
+    selection = composer.reserve(store, "checkout_suggestion", "member", "long-names", profile="checkout_suggestion")
+    text, info = compose(composer, selection, {"first_name": "A"*40}, options, [])
+    assert info["outcome"] == "fallback" and len(text) <= 500
+    assert all(o["name"] in text for o in options)

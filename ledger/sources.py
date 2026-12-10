@@ -1,6 +1,7 @@
 """Read-only projections over the Rails-owned Mongo collections."""
 from bson import ObjectId
 from pymongo import timeout
+import os
 import re
 import time
 from .storage import matches, now
@@ -38,6 +39,8 @@ SUGGESTION_FIELDS = {
     "shops": "name disabled out_of_service",
     "tools": "name shop_id prerequisite_ids disabled open out_of_service",
     "tool_checkout_requests": "tool_id tool_group_id",
+    "checkout_approvers": "shop_ids tool_ids",
+    "checkout_approver_requests": "tool_id",
     "tool_groups": "included_tool_ids",
     "volunteer_credits": "task_id status reversed reversal_of_id",
     "volunteer_tasks": "title shop_id prerequisite_tool_ids",
@@ -55,6 +58,15 @@ def object_id(value):
 
 def sid(value):
     return str(value) if value is not None else None
+
+
+def facilities_shop_id(shops):
+    """Use the configured shop ID, or a unique Facilities name in the source catalog."""
+    configured = os.environ.get("LEDGER_FACILITIES_SHOP_ID", "").strip()
+    if configured:
+        return next((sid(shop["_id"]) for shop in shops if shop["_id"] == object_id(configured)), None)
+    matches = [sid(shop["_id"]) for shop in shops if str(shop.get("name", "")).strip().casefold() == "facilities"]
+    return matches[0] if len(matches) == 1 else None
 
 
 class Sources:
