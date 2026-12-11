@@ -43,11 +43,26 @@ Run `ledger suggestions-backfill` to create or regenerate a paragraph for every 
 
 The backfill reads checkout records regardless of age and uses every currently valid checkout to rank opportunities. It also uses verified completed volunteer work with unreversed approved credit and linked class attendance and bookings under the rules above. Slack input follows the member's observation preference and the usual limit of five relevant excerpts from the preceding 30 days. The backfill writes to Ledger-owned collections and grants no tool access. Only members who already requested suggestion DMs can receive a message update when the wording changes.
 
-Deploy the version containing the command to the suggestions worker and the CLI, with suggestions enabled and The Ledger unpaused. The backfill uses the same MongoDB permissions as the nightly worker. This Compose invocation names the run `checkout-refresh-01`.
+Deploy the version containing the command to the suggestions worker and the CLI, with suggestions enabled and The Ledger unpaused. The backfill uses the same MongoDB permissions as the nightly worker. From the deployment checkout, use the same Compose project name and configuration files used to start the worker. Confirm that `ps` lists a running worker before starting the backfill.
 
 ```sh
+docker compose ps ledger-suggestions
 docker compose exec ledger-suggestions ledger suggestions-backfill --run-id checkout-refresh-01
 ```
+
+If Compose reports `service "ledger-suggestions" is not running`, check for the worker across projects on the current Docker daemon. This command works from any directory.
+
+```sh
+docker ps --filter label=com.docker.compose.service=ledger-suggestions --format '{{.Names}}'
+```
+
+Use the container name from your deployment's output. For example, if it is `makerspace-gamification-ledger-suggestions-1`, run the backfill directly.
+
+```sh
+docker exec makerspace-gamification-ledger-suggestions-1 ledger suggestions-backfill --run-id checkout-refresh-01
+```
+
+If Ledger reports `invalid choice`, run `docker exec makerspace-gamification-ledger-suggestions-1 ledger --help` with your container name. If the actions omit `suggestions-backfill`, update the deployment checkout to a revision containing the command. From the original Compose project, run `docker compose up -d --no-deps --build ledger-suggestions` to rebuild and recreate that worker, then retry with the same run ID.
 
 The CLI prints JSON with `run_id` and `queued`, the total number of members enrolled in that run. The `ledger-suggestions` worker generates the paragraphs asynchronously. Repeat the command with the **same run ID** to resume interrupted enrollment or retrieve the final count. Use a new ID when you want another full regeneration. Omitting `--run-id` creates a fresh run.
 
