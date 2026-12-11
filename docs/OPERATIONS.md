@@ -1,6 +1,6 @@
 # Deployment, pilot, and rollback
 
-The [checkout suggestion runbook](CHECKOUT_SUGGESTIONS.md#deploy-and-check) covers `ledger-suggestions`, its default midnight Eastern scan, read grants, rollout, dry-run and disable switch.
+The [checkout suggestion runbook](CHECKOUT_SUGGESTIONS.md#deploy-and-check) covers `ledger-suggestions`, its default midnight Eastern scan, read grants, rollout, dry-run and disable switch. To populate or refresh suggestions for the entire eligible membership, follow [Regenerate paragraphs for all active members](CHECKOUT_SUGGESTIONS.md#regenerate-paragraphs-for-all-active-members).
 
 ## Before installation
 

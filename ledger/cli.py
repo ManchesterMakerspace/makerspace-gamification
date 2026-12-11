@@ -13,7 +13,7 @@ from wsgiref.simple_server import make_server
 import paho.mqtt.client as mqtt
 from slack_sdk import WebClient
 
-from .domain import Ledger
+from .domain import Denied, Ledger
 from .http import HTTPApp
 from .messages import DEFAULT_MODEL, ChatAPI, Composer
 from .prompt_matrix import PromptMatrix
@@ -150,14 +150,35 @@ def bootstrap(ledger, client):
 
 def main():
     parser = argparse.ArgumentParser(description="The Ledger")
-    parser.add_argument("action", choices=["init", "bootstrap", "serve", "worker", "reconcile", "dry-run", "suggestions-dry-run", "prompt-matrix", "prepare-reads", "slack-check"])
+    parser.add_argument("action", choices=["init", "bootstrap", "serve", "worker", "reconcile", "dry-run",
+                                           "suggestions-dry-run", "suggestions-backfill", "prompt-matrix",
+                                           "prepare-reads", "slack-check"])
     parser.add_argument("--socket", action="store_true", help="For slack-check: open a temporary Socket Mode connection; stop normal ingress first")
     parser.add_argument("--member", help="Rails member ID for suggestions-dry-run")
+    parser.add_argument("--run-id", help="Identifier for suggestions-backfill. Reuse it to resume the same run.")
     parser.add_argument("--verify", action="store_true", help="Compare prepared optimized reads with legacy reads without sending messages")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--queue", choices=["all", "inbox", "outbox", "channels", "engagement", "results", "interactive", "avatars", "suggestions"], default="all")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    if args.run_id is not None and args.action != "suggestions-backfill":
+        parser.error("--run-id is only valid for suggestions-backfill")
+    if args.action == "suggestions-backfill":
+        if args.member is not None:
+            parser.error("suggestions-backfill operates on all paid-up members and does not accept --member")
+        run_id = secrets.token_hex(8) if args.run_id is None else args.run_id
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", run_id):
+            parser.error("--run-id must be 1–64 letters, digits, hyphens or underscores, starting with a letter or digit")
+        logging.info("Checkout suggestions backfill run_id=%s", run_id)
+        ledger = database_ledger()
+        ledger.store.ready()
+        ledger.sources.ready()
+        try:
+            result = suggestions.backfill(ledger, run_id)
+        except Denied as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps(result))
+        return
     if args.action == "slack-check":
         from .slack_check import run
         result = run(socket=args.socket)
