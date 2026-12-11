@@ -15,6 +15,14 @@ def oid(n):
 
 
 @pytest.fixture
+def class_feed_clock(monkeypatch):
+    clock = MagicMock()
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr("ledger.suggestions.monotonic_time", clock)
+    return clock.monotonic
+
+
+@pytest.fixture
 def env():
     data = {name: [] for name in FIELDS}
     for i in range(1, 12):

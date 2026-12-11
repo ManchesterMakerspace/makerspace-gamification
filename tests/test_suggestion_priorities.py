@@ -59,7 +59,7 @@ def test_invite_for_highest_demand_within_the_members_approval_scope(env):
     assert invites() == []
 
 
-def test_nightly_facilities_suggestion_rechecks_attendance_tickets_and_the_next_event(env, monkeypatch):
+def test_nightly_facilities_suggestion_rechecks_attendance_tickets_and_the_next_event(env, monkeypatch, class_feed_clock):
     ledger, store, src, _, api, _ = env
     w = worker(env)
     at = now()
@@ -70,7 +70,7 @@ def test_nightly_facilities_suggestion_rechecks_attendance_tickets_and_the_next_
                                   checkout(501, 321, at, expires_on=at-timedelta(days=2))]
     start = at + timedelta(days=45)
     intro = listing("Introductory Sewing", start, 3)
-    listings = [listing("Wood 101", at+timedelta(days=1), 4), listing("Intro to Metal", at+timedelta(days=2), 1),
+    listings = [listing("Wood 101", at+timedelta(days=3), 4), listing("Intro to Metal", at+timedelta(days=4), 2),
                 listing("Wood 201", at+timedelta(days=3), 8), listing("Laser 101", at+timedelta(days=4), 0),
                 listing("Intro to Glass", at+timedelta(days=5), None), intro]
     listings[2]["summary"] = "Intro to a new technique"
@@ -98,7 +98,7 @@ def test_nightly_facilities_suggestion_rechecks_attendance_tickets_and_the_next_
     def saved():
         return store.get(s.COLLECTION, MEMBER)
     def refresh(key):
-        w._suggestion_classes = None
+        class_feed_clock.return_value += 15 * 60
         s.queue(store, "suggestion_generate", MEMBER, key)
         one(w, "suggestion_generate")
         return saved()
@@ -106,7 +106,7 @@ def test_nightly_facilities_suggestion_rechecks_attendance_tickets_and_the_next_
     assert "Introductory Sewing" in saved()["paragraph"] and "selling out fast" not in saved()["paragraph"]
     assert "Donation sorting" not in saved()["paragraph"]
     assert {q["name"] for q in queries} == {"101", "intro"}
-    assert all(q["max_days"] > 45 and q["min_tickets_remaining"] == 1 for q in queries)
+    assert all(q["max_days"] > 45 and q["min_tickets_remaining"] == 2 for q in queries)
 
     # The model can pick any supplied wording. Both forms must carry the scarcity notice.
     def choose(messages, *args, **kwargs):
@@ -118,10 +118,9 @@ def test_nightly_facilities_suggestion_rechecks_attendance_tickets_and_the_next_
     assert scarce["generation"]["outcome"] == "generated"
     assert "Introductory Sewing" in scarce["paragraph"] and "selling out fast" in scarce["paragraph"]
     intro["tickets_remaining"] = 1
-    assert refresh("one")["revision"] == scarce["revision"]
-    intro["tickets_remaining"] = 0
     api.complete.side_effect = None
-    fallback = refresh("none")
+    fallback = refresh("one")
+    assert fallback["revision"] == scarce["revision"] + 1
     assert fallback["generation"]["outcome"] == "fallback" and "Introductory Sewing" not in fallback["paragraph"]
     assert f"Donation sorting on {next_event:%B} {next_event.day}, {next_event.year}" in fallback["paragraph"]
     assert "volunteer" in fallback["paragraph"].lower() and "selling out fast" not in fallback["paragraph"]
@@ -141,27 +140,42 @@ def test_current_checkout_scope_uses_the_shop_even_when_a_tool_is_out_of_service
     assert seen == [introductory]
 
 
-def test_intro_feed_cache_is_separate_and_same_day_classes_expire_at_start(env, monkeypatch):
-    _, _, src, *_ = env
+@pytest.mark.parametrize("introductory", [False, True])
+def test_generation_rechecks_the_48_hour_cutoff_with_cached_inventory(env, monkeypatch, introductory, class_feed_clock):
+    ledger, store, src, *_ = env
     w = worker(env)
-    at = datetime(2026, 12, 9, 15, tzinfo=timezone.utc)
-    starts = at + timedelta(hours=2)
+    at = now()
+    starts = at + timedelta(hours=48)
+    listings = [listing("Intro to Wood 101", starts, 2), listing("Wood 201", starts + timedelta(days=1), 6),
+                listing("Wood 1010", starts + timedelta(days=2), 4) | {"summary": "Woodworking class"}]
+    if not introductory:
+        src.data["tool_checkouts"] = [checkout(500, 321, at)]
+    monkeypatch.setattr(s, "now", lambda: at)
     calls = []
     def public(params):
         calls.append(params)
-        return [listing("Wood 201", at + timedelta(days=1), 6), listing("Intro to Wood 101", starts, 1),
-                listing("Wood 1010", at + timedelta(hours=1), 1)]
+        return listings
     monkeypatch.setattr(c, "public_events", public)
-    regular = s.available_classes(w, at, False)
-    assert len(calls) == 1 and calls[0]["max_days"] == 31 and any(o["name"] == "Wood 201" for o in regular)
-    classes = s.available_classes(w, at, True)
-    assert [row["name"] for row in classes] == ["Intro to Wood 101"]
-    assert len(calls) == 3 and s.available_classes(w, at, False) is regular
-    options, _ = c.choices(src, MEMBER, [], [], classes, at)
-    assert options[0]["name"] == "Intro to Wood 101" and c.expiration(options, at) == starts
-    assert all("selling out fast" in sentence for sentence in sentences(options)[0])
-    after, _ = c.choices(src, MEMBER, [], [], classes, starts)
-    assert all(o["kind"] != "class" for o in after)
+    s.request(ledger, MEMBER, "U1", "eligible")
+    one(w, "suggestion_generate")
+    saved = store.get(s.COLLECTION, MEMBER)
+    assert "Intro to Wood 101" in saved["paragraph"]
+    if introductory:
+        assert saved["expiration"] == starts
+        assert all("selling out fast" in sentence for sentence in sentences(saved["recommendations"])[0])
+    else:
+        assert calls[0]["max_days"] == 31
+
+    at += timedelta(seconds=1)
+    class_feed_clock.return_value += 1
+    s.request(ledger, MEMBER, "U1", "inside-cutoff")
+    one(w, "suggestion_generate")
+    refreshed = store.get(s.COLLECTION, MEMBER)
+    assert refreshed["revision"] == saved["revision"] + 1
+    assert "Intro to Wood 101" not in refreshed["paragraph"]
+    assert "Wood 1010" not in refreshed["paragraph"]
+    assert ("Wood 201" in refreshed["paragraph"]) == (not introductory)
+    assert len(calls) == (2 if introductory else 1)
 
 
 @pytest.mark.parametrize("working_title", ["101", "intro"])
@@ -170,7 +184,7 @@ def test_an_available_class_survives_a_partial_calendar_outage(monkeypatch, work
     def public(params):
         if params["name"] != working_title:
             raise ValueError("Class feed unavailable")
-        return [listing("Laser 101" if working_title == "101" else "Introducing the Laser Cutter", at + timedelta(days=1), 2)]
+        return [listing("Laser 101" if working_title == "101" else "Introducing the Laser Cutter", at + timedelta(days=2), 2)]
     monkeypatch.setattr(c, "public_events", public)
     assert len(c.feed(at, introductory=True)) == 1
 

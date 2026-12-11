@@ -173,14 +173,15 @@ def request(ledger, member, uid, request_key, stop=False):
 def available_classes(worker, clock, introductory):
     cache = getattr(worker, "_suggestion_classes", None) or {}
     saved = cache.get(introductory)
-    if saved and monotonic_time.monotonic() < saved[0]:
+    checked = monotonic_time.monotonic()
+    if saved and checked < saved[0]:
         return saved[1]
     try:
         classes = candidates.feed(clock, introductory)
     except (requests.RequestException, OSError, ValueError) as exc:
         LOG.warning("suggestion_classes unavailable error=%s", type(exc).__name__)
         classes = []
-    cache[introductory] = (monotonic_time.monotonic() + (300 if classes else 60), classes)
+    cache[introductory] = (checked + (15 * 60 if classes else 60), classes)
     worker._suggestion_classes = cache
     return classes
 

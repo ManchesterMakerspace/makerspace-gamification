@@ -15,6 +15,8 @@ from .sources import facilities_shop_id, object_id, sid
 EASTERN = ZoneInfo("America/New_York")
 UTC = timezone.utc
 FEED = "https://members.manchestermakerspace.org/eventbrite/events.json"
+MIN_CLASS_TICKETS = 2
+MIN_CLASS_NOTICE = timedelta(hours=48)
 PAGE = 100
 LOG = logging.getLogger(__name__)
 INTRO_TITLE = re.compile(r"(?<!\d)101(?!\d)|intro", re.I)
@@ -70,7 +72,8 @@ def triggers(rows, since, at):
 
 
 def public_events(params):
-    with requests.get(FEED, params=params,
+    # The portal allows longer HTTP caching than the worker's 15-minute inventory window.
+    with requests.get(FEED, params=params, headers={"Cache-Control": "no-cache"},
                       timeout=(2, 5), stream=True, allow_redirects=False) as response:
         if response.status_code != 200:
             raise ValueError("Class feed unavailable")
@@ -93,8 +96,22 @@ def introductory_listings(params):
             LOG.warning("suggestion_class_search unavailable filter=%s error=%s", name, type(exc).__name__)
 
 
+def eligible_class_start(row, at):
+    tickets = row.get("tickets_remaining")
+    if type(tickets) is not int or tickets < MIN_CLASS_TICKETS:
+        return None
+    try:
+        start = datetime.fromisoformat(row["starts_at"])
+        if start.tzinfo is None:
+            return None
+        start = start.astimezone(UTC)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    return start if start - at.astimezone(UTC) >= MIN_CLASS_NOTICE else None
+
+
 def feed(at, introductory=False):
-    params = {"max_days": 31, "min_tickets_remaining": 1, "notname": "Open House"}
+    params = {"max_days": 31, "min_tickets_remaining": MIN_CLASS_TICKETS, "notname": "Open House"}
     if introductory:
         # The portal requires a day count. Restrict the all-future queries by title on the server.
         params["max_days"] = (date.max - at.date()).days
@@ -107,7 +124,6 @@ def feed(at, introductory=False):
             continue
         name = label(row.get("name"))
         if (row.get("source") != "Eventbrite" or row.get("status") != "live" or not name or not row.get("eventbrite_id")
-                or type(row.get("tickets_remaining")) is not int or row["tickets_remaining"] < 1
                 or "open house" in name.casefold()):
             continue
         if introductory and not INTRO_TITLE.search(name):
@@ -115,15 +131,12 @@ def feed(at, introductory=False):
         description = name + " " + str(row.get("summary") or "")[:400]
         if not INTRO_TITLE.search(description) and not CLASS_WORDS.search(description):
             continue
-        try:
-            start = datetime.fromisoformat(row["starts_at"])
-            if not start.tzinfo or start <= at or (not introductory and start > at + timedelta(days=31)):
-                continue
-        except (KeyError, TypeError, ValueError):
+        start = eligible_class_start(row, at)
+        if start is None or (not introductory and start > at + timedelta(days=31)):
             continue
         key = str(row["eventbrite_id"])
         classes[key] = {"kind": "class", "id": key, "name": name, "exact_title": row["name"],
-                        "date": start.astimezone(EASTERN).date().isoformat(), "starts_at": start.astimezone(UTC).isoformat(),
+                        "date": start.astimezone(EASTERN).date().isoformat(), "starts_at": start.isoformat(),
                         "tickets_remaining": row["tickets_remaining"]}
     return list(classes.values())
 
@@ -218,16 +231,11 @@ def class_choice(src, member, classes, at, words, introductory, stats):
     except (PyMongoError, ValueError, TypeError):
         stats["class_history_unavailable"] = 1
         return None
-    today = at.astimezone(EASTERN).date().isoformat()
     eligible = []
     for c in classes:
-        if introductory:
-            if not INTRO_TITLE.search(c["name"]) or type(c.get("tickets_remaining")) is not int or c["tickets_remaining"] < 1:
-                continue
-            start = datetime.fromisoformat(c["starts_at"])
-            if start <= at:
-                continue
-        elif c["date"] <= today:
+        # A cached listing can cross the 48-hour cutoff between paragraph generations.
+        start = eligible_class_start(c, at)
+        if start is None or (introductory and not INTRO_TITLE.search(c["name"])):
             continue
         if c["exact_title"] in past or c["exact_title"] in booked:
             stats["repeat_or_booked"] += 1
@@ -235,7 +243,7 @@ def class_choice(src, member, classes, at, words, introductory, stats):
         option = {k: c[k] for k in ("kind", "id", "name", "date")}
         if introductory:
             option["starts_at"] = c["starts_at"]
-            if c["tickets_remaining"] < 3:
+            if c["tickets_remaining"] == 2:
                 option["selling_fast"] = True
             rank = (start, c["id"])
         else:
