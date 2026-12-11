@@ -99,8 +99,9 @@ def test_class_history_tool_and_volunteer_selection(env):
             ("Shop cleanup", "open", tomorrow, [oid(311)]), ("Starts today", "open", at, []),
             ("Unavailable", "open", tomorrow, [oid(313)]), ("Closed event", "closed", tomorrow, [])])]
     def option(i, name):
+        start = at + timedelta(days=2 + i)
         return {"kind":"class", "id":str(i), "name":name, "exact_title":name,
-                "date":(tomorrow + timedelta(days=i)).date().isoformat()}
+                "date":start.date().isoformat(), "starts_at":start.isoformat(), "tickets_remaining":3}
     classes = [option(i, name) for i, name in enumerate(["Wood 101", "Metal 102", "Wood 201", "wood 102", "Unrelated 102"])]
     options, stats = c.choices(src, MEMBER, rows, [str(oid(500))], classes, at)
     assert [o["name"] for o in options if o["kind"] == "class"] == ["wood 102"]
@@ -108,24 +109,33 @@ def test_class_history_tool_and_volunteer_selection(env):
     assert [o["name"] for o in options if o["kind"] == "volunteer"] == ["Shop cleanup"]
     assert not {str(oid(i)) for i in [311,312,313,314,321,322]} & {o["id"] for o in options}
     assert c.expiration(options, at) == datetime(2026, 3, 8, 5, tzinfo=UTC)
-    assert c.expiration(classes[-1:], at).hour == 4  # daylight time
+    assert c.expiration([{"kind": "volunteer", "date": "2026-03-09"}], at).hour == 4  # daylight time
     with patch.object(c, "attendance", side_effect=OperationFailure("unavailable")):
         remaining, stats = c.choices(src, MEMBER, rows, [], classes, at)
     assert stats["class_history_unavailable"] and all(o["kind"] != "class" for o in remaining)
 
 
-def test_public_feed_checks_capacity_source_class_and_time():
-    at = now()
-    row = dict(eventbrite_id="91", name="Wood 102", source="Eventbrite", status="live",
-               tickets_remaining=1, starts_at=(at+timedelta(days=2)).isoformat())
-    overrides = [{}, {"name":"Open House Workshop"}, {"tickets_remaining":0}, {"tickets_remaining":None},
-                 {"name":"Dinner"}, {"source":"Google"}, {"status":"canceled"}, {"starts_at":at.isoformat()}]
+@pytest.mark.parametrize("introductory", [False, True])
+def test_public_feed_checks_capacity_source_class_and_time(introductory):
+    at = datetime(2026, 3, 7, 15, tzinfo=UTC)
+    cutoff = at + timedelta(hours=48)
+    row = dict(name="Wood 101", source="Eventbrite", status="live",
+               tickets_remaining=2, starts_at=cutoff.astimezone(c.EASTERN).isoformat())
+    overrides = [
+        {}, {"name": "Open House Workshop"}, {"name": "Dinner"}, {"source": "Google"}, {"status": "canceled"},
+        {"tickets_remaining": 1}, {"tickets_remaining": 0}, {"tickets_remaining": None}, {"tickets_remaining": "2"},
+        {"starts_at": (at - timedelta(seconds=1)).isoformat()}, {"starts_at": at.isoformat()},
+        {"starts_at": (cutoff - timedelta(seconds=1)).astimezone(c.EASTERN).isoformat()},
+        {"starts_at": cutoff.replace(tzinfo=None).isoformat()}, {"starts_at": None},
+    ]
+    listings = [row | override | {"eventbrite_id": str(i)} for i, override in enumerate(overrides)]
     with patch.object(c.requests, "get") as get:
         response = get.return_value.__enter__.return_value
         response.status_code = 200
-        response.iter_content.return_value = [json.dumps([row | x for x in overrides]).encode()]
-        assert [r["name"] for r in c.feed(at)] == ["Wood 102"]
-        assert get.call_args.kwargs["params"]["min_tickets_remaining"] == 1
+        response.iter_content.return_value = [json.dumps(listings).encode()]
+        assert [r["id"] for r in c.feed(at, introductory)] == ["0"]
+        assert all(call.kwargs["params"]["min_tickets_remaining"] == 2 for call in get.call_args_list)
+        assert all(call.kwargs["headers"]["Cache-Control"] == "no-cache" for call in get.call_args_list)
 
 
 def test_verified_task_and_sanitized_tool_interest_change_the_selection(env):
@@ -147,23 +157,36 @@ def test_verified_task_and_sanitized_tool_interest_change_the_selection(env):
     assert "Welding station" not in tools()
 
 
-def test_revalidation_replaces_a_class_that_lost_its_last_ticket(env, monkeypatch):
+def test_regular_class_inventory_refreshes_after_fifteen_minutes(env, monkeypatch, class_feed_clock):
     ledger, store, src, _, _, _ = env
     src.data["tool_checkouts"] = [checkout(500, 311, now())]
     w = worker(env)
     name = "Electronics 102"
-    classes = [dict(kind="class", id="a", name=name, exact_title=name, date=(now()+timedelta(days=3)).date().isoformat())]
-    monkeypatch.setattr(c, "feed", lambda *_: classes.copy())
+    listing = dict(eventbrite_id="a", name=name, starts_at=(now()+timedelta(days=3)).isoformat(),
+                   source="Eventbrite", status="live", tickets_remaining=2)
+    calls = []
+    def public(params):
+        calls.append(params)
+        class_feed_clock.return_value += 3  # Time spent fetching the calendar counts toward its age.
+        return [listing]
+    monkeypatch.setattr(c, "public_events", public)
     s.request(ledger, MEMBER, "U1", "manual")
     one(w, "suggestion_generate")
     saved = store.get(s.COLLECTION, MEMBER)
     assert name in saved["paragraph"]
-    classes.clear()
-    w._suggestion_classes = None
-    s.queue(store, "suggestion_generate", MEMBER, "night")
+    listing["tickets_remaining"] = 1
+    class_feed_clock.return_value = 15 * 60 - 1
+    s.queue(store, "suggestion_generate", MEMBER, "within-cache")
+    one(w, "suggestion_generate")
+    assert store.get(s.COLLECTION, MEMBER)["revision"] == saved["revision"]
+    assert len(calls) == 1
+
+    class_feed_clock.return_value = 15 * 60
+    s.queue(store, "suggestion_generate", MEMBER, "expired-cache")
     one(w, "suggestion_generate")
     updated = store.get(s.COLLECTION, MEMBER)
     assert updated["revision"] == 2 and name not in updated["paragraph"]
+    assert len(calls) == 2
     assert store.count(s.COLLECTION) == 1
 
 
