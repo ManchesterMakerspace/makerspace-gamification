@@ -1,12 +1,12 @@
 # Checkout suggestions
 
-The Ledger writes a short paragraph for a member after a new or renewed tool checkout. It can suggest a new tool checkout, volunteering as a checkout approver, taking a class or joining a scheduled volunteer event. Members apply for checkouts, volunteer or register for classes through the usual makerspace channels.
+The Ledger writes checkout suggestions after a new or renewed tool checkout, at a member's request, or when an operator runs a backfill. A paragraph can suggest a new tool checkout, volunteering as a checkout approver, taking a class or joining a scheduled volunteer event. Members apply for checkouts, volunteer or register for classes through the usual makerspace channels.
 
 ## Who gets a paragraph
 
 The suggestions worker runs once per local calendar day at midnight in America/New_York by default. On its first run it looks back 24 hours. Later runs start at the last completed scan, including after downtime. It pages through unmerged members with `status=activeMember` and an `expirationTime` later than the scan instant. A recurring subscription, Slack link and game opt-in are all optional.
 
-The trigger is a current checkout's `checked_out_at`. Reinstatements, revocations, superseded or expired checkouts and changes to an existing expiration date do not trigger a paragraph. A checkout remains valid through its expiration date in Manchester. Multiple grants in a scan produce one paragraph. Subsequent nights revisit existing owners and keep a valid paragraph when its inputs still select the same options.
+The nightly trigger for a member's first paragraph is a current checkout's `checked_out_at`. Reinstatements, revocations, superseded or expired checkouts and changes to an existing expiration date do not trigger a paragraph. A checkout remains valid through its expiration date in Manchester. Multiple grants in a scan produce one paragraph. Subsequent nights revisit existing owners and keep a valid paragraph when its inputs still select the same options. Each successful check sets `checked_at`. Regeneration also sets `generated_at` and increments `revision`.
 
 ## How choices are made
 
@@ -35,4 +35,30 @@ WelcomePi reads only the current paragraph and expiration by member ID. The loca
 3. If the workspace overrides the packaged Prompt Matrix, update its source to version 54 and use the normal admin reload. Confirm the bot can read history of the intended joined channels. The [Slack method documentation](https://docs.slack.dev/reference/methods/conversations.replies/) lists thread-history access and rate limits. No DM or workspace-wide search is used to gather interests.
 4. Run `ledger suggestions-dry-run --member MEMBER_ID` to inspect eligibility, whether the paragraph would change, selected opportunity IDs/titles, expiration and aggregate filter counts. It reads the configured sources without generating, writing or messaging. Do not put member-specific diagnostic output in public logs. Deploy WelcomePi after the read grant. Existing personal screens remain available if there is no readable current suggestion.
 
-The worker persists scan bounds, page progress and queue jobs in Ledger-owned MongoDB. Retry behavior uses the normal outbox leases and Slack rate-limit handling. Failed scan discovery keeps its watermark until the page is recovered. Failed class or Slack reads omit that input or retry indexing. If serving a stale paragraph is a concern, disable the worker and pause The Ledger while investigating. No production backfill is required.
+The worker persists scan bounds, page progress and queue jobs in Ledger-owned MongoDB. Retry behavior uses the normal outbox leases and Slack rate-limit handling. Failed scan discovery keeps its watermark until the page is recovered. Failed class or Slack reads omit that input or retry indexing. If serving a stale paragraph is a concern, disable the worker and pause The Ledger while investigating.
+
+## Regenerate paragraphs for all active members
+
+Run `ledger suggestions-backfill` to create or regenerate a paragraph for every unmerged, active member with an unexpired membership, including members with no previous suggestion, checkout, Slack link or game participation. The worker checks eligibility again before saving. Each successful backfill job increments the member's revision even when the previous paragraph was current. The resulting wording may be the same. The nightly scan then rechecks these members under its usual refresh rules.
+
+The backfill reads checkout records regardless of age and uses every currently valid checkout to rank opportunities. It also uses verified completed volunteer work with unreversed approved credit and linked class attendance and bookings under the rules above. Slack input follows the member's observation preference and the usual limit of five relevant excerpts from the preceding 30 days. The backfill writes to Ledger-owned collections and grants no tool access. Only members who already requested suggestion DMs can receive a message update when the wording changes.
+
+Deploy the version containing the command to the suggestions worker and the CLI, with suggestions enabled and The Ledger unpaused. The backfill uses the same MongoDB permissions as the nightly worker. This Compose invocation names the run `checkout-refresh-01`.
+
+```sh
+docker compose exec ledger-suggestions ledger suggestions-backfill --run-id checkout-refresh-01
+```
+
+The CLI prints JSON with `run_id` and `queued`, the total number of members enrolled in that run. The `ledger-suggestions` worker generates the paragraphs asynchronously. Repeat the command with the **same run ID** to resume interrupted enrollment or retrieve the final count. Use a new ID when you want another full regeneration. Omitting `--run-id` creates a fresh run.
+
+This `mongosh` query shows generation progress for that run. Execute it in the Ledger-owned database.
+
+```javascript
+db.ledger_outbox.aggregate([
+  { $match: { kind: "suggestion_generate", "payload.run_id": "checkout-refresh-01", "payload.backfill": true } },
+  { $group: { _id: "$status", members: { $sum: 1 } } },
+  { $sort: { _id: 1 } }
+])
+```
+
+After enrollment finishes, compare the `done` count with `queued`. Jobs in `pending` or `working` still need time. Check `failed` or `cancelled` jobs for exceptions or a change in member eligibility. Reusing the run ID preserves those job results.

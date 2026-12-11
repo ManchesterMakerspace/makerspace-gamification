@@ -34,6 +34,42 @@ def queue(store, kind, member, key, **fields):
     enqueue(store, "ledger_outbox", f"{kind}:{member}:{key}", kind, {"member_id": member, **fields})
 
 
+def backfill(ledger, run_id):
+    """Queue every paid-up member, resuming a partially enrolled run at its last page."""
+    key = "suggestion-backfill:" + run_id
+    def run_state(s):
+        if not enabled() or paused(s):
+            raise Denied("Suggestion backfill requires suggestions to be enabled and the Ledger to be unpaused.")
+        state = s.get("ledger_catalog", key)
+        if state is None:
+            state = {"_id": key, "started_at": now(), "cursor": None, "queued": 0, "complete": False}
+            s.put("ledger_catalog", state)
+        return state
+
+    state = ledger.store.atomic(run_state)
+    query = candidates.active_query(state["started_at"])
+    while not state["complete"]:
+        cursor = state["cursor"]
+        rows = ledger.sources.suggestion_page("members", query, cursor, limit=40)
+        def enroll(s):
+            current = run_state(s)
+            if current["complete"] or current["cursor"] != cursor:
+                return current
+            for row in rows:
+                member = str(row["_id"])
+                if s.get(COLLECTION, member) is None:
+                    s.put(COLLECTION, {"_id": member})
+                queue(s, "suggestion_generate", member, "backfill:" + run_id, backfill=True, run_id=run_id)
+            if rows:
+                current["cursor"] = rows[-1]["_id"]
+            current["queued"] += len(rows)
+            current["complete"] = len(rows) < 40
+            s.put("ledger_catalog", current)
+            return current
+        state = ledger.store.atomic(enroll)
+    return {"run_id": run_id, "queued": state["queued"]}
+
+
 def schedule(ledger, clock):
     if not enabled() or paused(ledger.store):
         return
@@ -149,22 +185,24 @@ def available_classes(worker, clock, introductory):
     return classes
 
 
-def inspect_member(worker, member, row, clock):
+def inspect_member(worker, member, row, clock, *, backfill=False):
     src = worker.ledger.sources
     profile = candidates.profile(src, member, clock)
     if not profile:
         return None
     rows = candidates.checkouts(src, member, clock)
-    anchors = row.get("pending_ids") or row.get("checkout_ids") or []
     valid = [r for r in rows if candidates.valid(r, clock.astimezone(candidates.EASTERN).date())]
     valid_ids = {str(r["_id"]) for r in valid}
-    anchors = sorted(valid_ids.intersection(anchors))
-    if row.get("pending_ids") and not anchors and not (row.get("paragraph") or row.get("dm", {}).get("enabled")):
-        return None
-    if not anchors and valid:
-        recent = max(valid, key=lambda r: (str(r.get("checked_out_at", "")), str(r["_id"])))
-        anchors = [str(recent["_id"])]
+    anchors = valid_ids
+    if not backfill:
+        anchors = valid_ids.intersection(row.get("pending_ids") or row.get("checkout_ids") or [])
+        if row.get("pending_ids") and not anchors and not (row.get("paragraph") or row.get("dm", {}).get("enabled")):
+            return None
+        if not anchors and valid:
+            recent = max(valid, key=lambda r: (str(r.get("checked_out_at", "")), str(r["_id"])))
+            anchors = {str(recent["_id"])}
     tool_ids = [r.get("tool_id") for r in valid if str(r["_id"]) in anchors]
+    anchors = sorted(anchors)
     names = [name for r in src.tools_by_id(tool_ids, ["name"]).values() if (name := candidates.label(r.get("name")))]
     chat = []
     def interests(relevant):
@@ -175,10 +213,10 @@ def inspect_member(worker, member, row, clock):
     return member_context(profile), anchors, names, options, stats, chat
 
 
-def refresh_state(row, inspected, clock):
+def refresh_state(row, inspected, clock, *, force=False):
     profile, anchors, _, options, _, chat = inspected
     signature = digest(json.dumps([profile, anchors, options, bool(chat)], sort_keys=True))
-    changed = row.get("fingerprint") != signature or not row.get("paragraph") or row["expiration"] <= clock
+    changed = force or row.get("fingerprint") != signature or not row.get("paragraph") or row["expiration"] <= clock
     return signature, changed
 
 
@@ -201,14 +239,17 @@ def work_lock(s, job, slot):
 def generate(worker, job):
     store, ledger = worker.store, worker.ledger
     member = job["payload"]["member_id"]
+    backfill = job["payload"].get("backfill", False)
+    if backfill and (store.get("ledger_outbox", job["_id"]) or {}).get("backfill_applied"):
+        return
     row = store.atomic(lambda s: work_lock(s, job, "generation_lock"))
     clock = now()
     version = ledger.preference_profile(member).get("observation_generation", 0)
-    inspected = inspect_member(worker, member, row, clock)
+    inspected = inspect_member(worker, member, row, clock, backfill=backfill)
     if not inspected:
         raise Denied("Ineligible for suggestions.")
     profile, anchors, names, options, stats, chat = inspected
-    signature, changed = refresh_state(row, inspected, clock)
+    signature, changed = refresh_state(row, inspected, clock, force=backfill)
     text, provenance = row.get("paragraph"), row.get("generation")
     if changed:
         def reserve(s):
@@ -229,6 +270,8 @@ def generate(worker, job):
         raise Denied("Membership changed.")
     def save(s):
         current = work_lock(s, job, "generation_lock")
+        if current.get("revision", 0) != row.get("revision", 0):
+            raise SummaryBusy()
         d = Ledger(s, ledger.sources)
         if paused(s) or d.preference_profile(member).get("observation_generation", 0) != version:
             raise SummaryBusy()
@@ -247,6 +290,11 @@ def generate(worker, job):
         if dm.get("enabled") and dm.get("content_hash") != current["content_hash"]:
             queue(s, "suggestion_delivery", member, job["_id"], binding=dm["binding"])
         s.put(COLLECTION, current)
+        if backfill:
+            # The lease may expire after this commit and before Worker.finish marks the job done.
+            live = s.get("ledger_outbox", job["_id"])
+            live["backfill_applied"] = True
+            s.put("ledger_outbox", live)
     store.atomic(save)
     LOG.info("suggestion_refresh changed=%s outcome=%s stats=%s", changed, provenance["outcome"], stats)
 

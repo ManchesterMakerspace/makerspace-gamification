@@ -339,6 +339,20 @@ def test_real_sources_and_transactional_owner_with_parallel_requests(env, monkey
         one(w, "suggestion_generate")
         text = store.get(s.COLLECTION, newcomer)["paragraph"]
         assert f"Shop cleanup on {future_date:%B} {future_date.day}, {future_date.year}" in text
+
+        unseeded = str(oid(3))
+        assert store.get(s.COLLECTION, unseeded) is None
+        run = s.backfill(ledger, "all-members")
+        assert run == {"run_id": "all-members", "queued": len(fixture.data["members"])}
+        for _ in range(run["queued"]):
+            one(w, "suggestion_generate")
+        assert s.backfill(ledger, "all-members") == run
+        assert not store.claim("ledger_outbox", kinds=["suggestion_generate"])
+        assert store.count("ledger_outbox", {"payload.run_id": "all-members", "status": "done"}) == run["queued"]
+        forced = store.get(s.COLLECTION, MEMBER)
+        assert forced["revision"] == 2 and forced["checkout_ids"] == [str(oid(i)) for i in (901, 902, 903)]
+        first = store.get(s.COLLECTION, unseeded)
+        assert first["revision"] == 1 and first["paragraph"] and "dm" not in first
     finally:
         client.drop_database(source_db.name)
         client.drop_database(db_name)
