@@ -196,6 +196,11 @@ class SlackUI:
     def admin_command(self, actor, text, body, client):
         from .admin_access import require_command, help_text
         require_command(self.ledger, actor)
+        if text.split()[:1] == ["review-photo"]:
+            from .tool_photos import review_form
+            if len(text.split()) != 2:
+                raise ValueError("Use /ledger-admin review-photo <entry>.")
+            return self.open(client, body, review_form(self.ledger, actor, text.split()[1]))
         if text.split()[:1] == ["avatar"]:
             from . import admin_avatars
             admin_avatars.authorize(self.ledger, actor)
@@ -305,6 +310,14 @@ class SlackUI:
             return {}
         actor = self.actor(body)
         data, meta = views.values(body), json.loads(body["view"].get("private_metadata") or "{}")
+        if callback == "tool_photo_submit":
+            from .tool_photos import submit
+            submit(self.ledger, actor, meta, data.get("photo") or [])
+            return {}
+        if callback == "tool_photo_decide":
+            from .tool_photos import review
+            review(self.ledger, actor, meta["entry"], data["decision"] == "approve", data.get("reason") or "")
+            return {}
         if callback == "dismiss":
             return {}
         if callback == "admin_avatar_picker":
@@ -583,6 +596,12 @@ class SlackUI:
             return self.open(client, body, fn(self.ledger, actor))
         if name == "skill_tree":
             return self.queue(actor, "/ledger-skills", "skills:" + body["trigger_id"])
+        if name in ("tool_photo_form", "tool_photo_review"):
+            from .tool_photos import form, review_form
+            view = (form if name == "tool_photo_form" else review_form)(self.ledger, actor, value)
+            if body.get("view", {}).get("type") == "modal":
+                return client.views_push(trigger_id=body["trigger_id"], view=view)
+            return self.open(client, body, view)
         if name == "quest_selection":
             selected = action.get("selected_option", {}).get("value")
             view = views.quest_browser(self.ledger, actor, selected)

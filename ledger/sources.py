@@ -76,6 +76,14 @@ class Sources:
     def ready(self):
         self.db.command("ping")
 
+    def photo_tools(self, tool_id=None):
+        # Never fetch the private Slack file references into Ledger.
+        query = {"_id": object_id(tool_id)} if tool_id else {}
+        pipeline = [{"$match": query}, {"$project": {
+            "name": 1, "shop_id": 1, "disabled": 1, "out_of_service": 1, "last_photo_added_at": 1,
+            "has_photo": {"$gt": [{"$size": {"$ifNull": ["$photos", []]}}, 0]}}}]
+        return self._aggregate("tools", pipeline, 5000)
+
     def suggestion_page(self, name, query, after=None, limit=100):
         fields = SUGGESTION_FIELDS[name].split()
         selector = {"$and": [query, {"_id": {"$gt": after}}]} if after is not None else query
@@ -302,6 +310,12 @@ class Sources:
 
 
 class MemorySources(Sources):
+    def photo_tools(self, tool_id=None):
+        return [{**{k: v for k, v in row.items() if k in
+                    ("_id", "name", "shop_id", "disabled", "out_of_service", "last_photo_added_at")},
+                 "has_photo": bool(row.get("photos"))}
+                for row in self.data.get("tools", []) if not tool_id or sid(row["_id"]) == tool_id]
+
     def __init__(self, data):
         self.data = data
 

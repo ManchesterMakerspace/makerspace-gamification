@@ -31,7 +31,7 @@ def require_command(ledger, actor):
 def help_text(ledger, actor):
     if not command_eligible(ledger, actor):
         return ""
-    review = "review, approve <id>, reject <id> <reason>, publish-quest <id>, reject-quest <id>, verify-quest <quest> @member, complete-quest <quest>"
+    review = "review, review-photo <entry>, approve <id>, reject <id> <reason>, publish-quest <id>, reject-quest <id>, verify-quest <quest> @member, complete-quest <quest>"
     if ledger.sources.role(actor) in ("admin", "board_member"):
         return "Use /ledger-admin invite, avatar [@member], ranks, history, rollback <version>, template <type> <audience>, template-library <type> <audience>, template-history, template-rollback <id>, template-test <type> <audience>, reload-prompts, catalog, quest, ticket-quests, delegates, disable-quest <id> <reason>, coverage @member <reason>, correct-rank @member <slot> <reason>, reconcile, metrics, pause, resume, " + review + "."
     if ledger.sources.role(actor) != "resource_manager":
@@ -45,7 +45,7 @@ def help_text(ledger, actor):
         if "quest_publish" in capabilities:
             actions.extend(["publish-quest <id>", "reject-quest <id>"])
         if "quest_complete" in capabilities:
-            actions.extend(["verify-quest <quest> @member", "complete-quest <quest>"])
+            actions.extend(["review-photo <entry>", "verify-quest <quest> @member", "complete-quest <quest>"])
         review = ", ".join(actions)
     staff = ", delegates, disable-quest <id> <reason>" if ledger.sources.role(actor) == "resource_manager" else ""
     return "Use /ledger-admin " + review + staff + ". Reviews require current scope and independent evidence."

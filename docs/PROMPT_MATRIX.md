@@ -1,5 +1,10 @@
 # Prompt Matrix Template: design and operation
 
+Version 55 adds [weekly tool photos](TOOL_PHOTOS.md), including independent
+review, public display, participation and XP rules. Bring any Google Doc
+override up to date and explicitly reload it with `/ledger-admin reload-prompts`.
+Existing reserved messages keep their saved policy and text.
+
 Version 54 adds [checkout suggestion](CHECKOUT_SUGGESTIONS.md) eligibility, observation and display limits. Reload the updated text when using a Google Doc override.
 
 Version 53 adds [once-ever introductions](INTRODUCTIONS.md) for never-joined active

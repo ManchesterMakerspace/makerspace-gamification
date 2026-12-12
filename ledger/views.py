@@ -75,7 +75,8 @@ def values(body):
             elif value.get("type") in ("multi_static_select", "multi_external_select"):
                 out[action] = [item.get("value") for item in value.get("selected_options", []) if item.get("value")]
             elif value.get("type") == "file_input":
-                out[action] = list(value.get("selected_files") or [])
+                files = value.get("files") or value.get("selected_files") or []
+                out[action] = [item.get("id") if isinstance(item, dict) else item for item in files]
             elif value.get("type") == "checkboxes":
                 out[action] = bool(value.get("selected_options"))
             elif value.get("type") == "users_select":
@@ -338,7 +339,10 @@ def quest_browser(ledger, member, selected=None):
         elif isinstance(photo, dict) and photo.get("id"):
             blocks.append(section("*Example photo:* unavailable."))
         from .quest_policy import cooperative, generated, individual
-        if individual(item):
+        if item.get("kind") == "tool_photo_quest":
+            from .tool_photos import offer_blocks
+            blocks.extend(offer_blocks(item))
+        elif individual(item):
             author_uid = None if generated(item) else ledger.sources.slack_id(item["creator"])
             author = "The Ledger" if generated(item) else (f"<@{author_uid}>" if author_uid and ledger.active(item["creator"]) else escape(author_uid or "Unavailable Slack identity"))
             rank_label = "Minimum rank" if item.get("rank_mode") == "minimum" else "Exact target rank"

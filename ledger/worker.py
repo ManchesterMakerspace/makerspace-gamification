@@ -132,6 +132,9 @@ class Worker:
             self.reconcile_channels()
         elif job["kind"] == "home_reconcile":
             self.reconcile_homes(job)
+        elif job["kind"] == "tool_photo_tick":
+            from .tool_photos import reconcile
+            reconcile(self.ledger)
         elif job["kind"] in ("ticket_quest_change", "ticket_quest_reconcile"):
             from .ticket_quests import TicketQuests
             TicketQuests(self.ledger).reconcile(job["payload"].get("ticket_id"))
@@ -1141,9 +1144,14 @@ class Worker:
                     except Denied:
                         pass
                 summary += self.cooperative_reviews(actor)
+            from .tool_photos import review_summary
+            summary += review_summary(l, actor)
         elif args and args[0] in ("approve", "reject") and len(args) >= 2:
             doc = self.store.get("ledger_evidence", args[1])
-            if doc and doc.get("kind") == "quest_submission":
+            if doc and doc.get("kind") == "tool_photo_entry":
+                from .tool_photos import review
+                review(l, actor, args[1], args[0] == "approve", " ".join(args[2:]))
+            elif doc and doc.get("kind") == "quest_submission":
                 from .quests import Quests
                 Quests(l).verify(actor, args[1], args[0] == "approve", " ".join(args[2:]))
             else:
@@ -1751,6 +1759,9 @@ class Worker:
             from .avatars import deliver
             return deliver(self, job)
         member_id = p.get("member_id")
+        if kind.startswith("tool_photo_"):
+            from .tool_photos import deliver
+            return deliver(self, job)
         if kind.startswith("ticket_quest_"):
             if (self.store.get("ledger_catalog", "control") or {}).get("paused"):
                 raise ReviewDeliveryBusy()

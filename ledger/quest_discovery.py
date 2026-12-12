@@ -269,6 +269,7 @@ class QuestDiscovery:
         shared = self._stream({"kind": "quest_head", "quest_type": "cooperative",
             "title_key": {"$regex": re.escape(search.casefold())}}, shared=True)
         result.extend(("g:" + q["_id"], q["title"]) for q in shared)
+        result.extend(self._simple_options("ledger_quests", {"kind": "tool_photo_quest", "status": "collecting"}, "photo", search))
         result.extend(self._simple_options("ledger_catalog", {"kind": "challenge", "active": True}, "c", search))
         result.extend(self._simple_options("ledger_quests", {"status": "open", "kind": {"$nin": list(REVIEWED_KINDS)}}, "g", search))
         return sorted(result, key=lambda r: (r[1].casefold(), r[0]))[:DISPLAY_LIMIT]
