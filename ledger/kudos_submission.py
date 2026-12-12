@@ -45,7 +45,8 @@ def reserve(ui, body):
             payload["data"][field] = payload["data"][field].lower()
     # Save only authored values and routing IDs, never the signed envelope,
     # response URLs, tokens, or arbitrary view metadata. Retries keep first input.
-    ui.ledger.store.atomic(lambda s: enqueue(s, "ledger_outbox", key, "kudos_submit", payload))
+    from .invitation_history import enqueue_request
+    ui.ledger.store.atomic(lambda s: enqueue_request(s, "ledger_outbox", key, "kudos_submit", payload))
     return key
 
 

@@ -6,6 +6,22 @@ Operators may set `SLACKIDS_INELIGIBLE` in `.env` to a quoted, comma-separated s
 
 ## Invite a maker
 
+A dedicated invitation has a consent button and **No thanks**. Reviewing
+the form alone leaves the invitation unanswered. The recipient must check
+**I choose to participate** and submit it. A decline applies to that invitation
+and does not enroll the member or prevent future invitations from other makers.
+
+The Ledger records the recipient's Slack ID, sent time and outcome in
+**#ledger-audit** for dedicated sponsor, admin and invitation-bearing kudos
+DMs and [automatic introductions](INTRODUCTIONS.md). The receipt omits
+sender details and the original message. Ordinary kudos, a Join button in a
+reply and access invitations to private channels do not create receipts.
+
+The optional 10:24 AM and 6:06 PM Eastern offers prioritize continuous paid
+membership and recent activity. They never grant sponsorship credit. A past
+dedicated invitation, previous participation or explicit opt-out excludes the
+member from automatic outreach.
+
 An opted-in participant can invite an eligible linked member with `/ledger sponsor @member`. Sending kudos with **Send kudos and invite them to The Ledger** also records an invitation. The `/kudos` message remains the sender's authored text; the invitation does not enroll the recipient.
 
 Use `/ledger sponsor` with no options to view your own invitations, newest first, with each invitee's invitation date, current opt-in state, and latest opt-in/out dates. The report is private and does not disclose another sponsor's history.

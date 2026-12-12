@@ -4,7 +4,79 @@ Automatic introductions default off. They invite active members who have never
 joined The Ledger to consider participation. They do not enroll anyone, award
 XP, change membership or tool clearances, or create sponsorship credit.
 
-## Eligibility and activation
+## Shared eligibility and history
+
+All automatic triggers require unmerged, unexpired `activeMember` status,
+the explicit `member` role, a unique active human Slack mapping and enabled
+personal observation preferences. Admins, board members, resource managers,
+excluded Slack identities, previous participants and anyone with an explicit
+opt-out or prior invitation are excluded. An ordinary member may be a checkout
+approver. Each automatic offer requires a qualifying trigger.
+
+Run `ledger init` before enabling. It reconciles participants, consent history,
+previous introductions, sponsorships, admin invitations, invitation-bearing
+kudos, pending requests, and narrowly matched withdrawal commands in retained
+DM ingress. Mongo matches those commands without returning the DM text.
+Historical withdrawals by never-joined people sometimes left no record and
+cannot always be recovered. New explicit withdrawals persist even before
+enrollment. Known member and Slack ID associations survive relinking, including
+old source links. These associations can only exclude a candidate.
+
+Queued sponsorship and invitation-bearing kudos requests temporarily hold the
+target during processing. Dedicated human invitations block later automatic
+offers. Ordinary kudos, App Home, game-channel invites, observation notices and
+Join buttons in answers to questions do not count. Human invitations keep their
+existing eligibility rules after a decline or timeout.
+
+## Scheduled slots
+
+Set `LEDGER_SCHEDULED_INVITATIONS_ENABLED=true` only after completing the
+[rollout checklist](SCHEDULED_INVITATIONS_PLAN.md). The outbox worker has a
+separate thread for preparation and delivery. It uses the America/New_York
+calendar daily, including weekends and daylight-saving transitions.
+
+| Local time | First priority | Second priority |
+| --- | --- | --- |
+| 10:24 AM | Longest continuous paid membership | Recent Slack conversation |
+| 6:06 PM | Recent Slack conversation | Longest continuous paid membership |
+
+Ties favor the newest verified volunteer credit, then ascending member ID.
+Use source `continuous_paid_membership_months`, including estimates. Missing
+or invalid values count as zero. Each candidate needs at least one signal.
+
+- A positive approved volunteer credit created in the last 90 days counts
+  unless reversed. Task credits require a completed, verified task claimed by
+  the credited member.
+- A human-authored post or reply in the last 30 days counts once regardless of
+  volume. It must follow a confirmed notice in an approved channel the bot still
+  belongs to. Observation must be allowed at posting and selection. DMs, group
+  DMs, bots, reactions, deleted and inaccessible messages do not count.
+
+The bot posts one disclosure per approved joined channel in the comma-separated
+`LEDGER_INVITATION_NOTICE_CHANNEL_IDS` list (empty by default). The notice
+explains this use and `/ledger preferences`. A saved version, channel and Slack
+timestamp gate eligibility. An unconfirmed post cannot enable selection and
+is never blindly repeated. Leaving a channel suspends that signal. Removing
+approval stops its use. `LEDGER_OBSERVATION=false` disables the Slack signal
+and disclosures while leaving volunteer-only selection possible. Disabling
+observation personally excludes the member from automatic invitations.
+
+Live events extend the existing 30-day message reference index to roots and
+replies even when checkout suggestions are disabled. Selection checks addresses,
+authorship and visibility without analyzing text, using inference, counting
+message volume or disclosing activity, role or tenure in a DM or audit post.
+
+Five minutes before each slot the worker prepares ordered pages in
+`ledger_catalog` with a short TTL. It rechecks the leading candidates at
+delivery and can advance across pages if eligibility or evidence changes.
+The slot, member and Slack identity are claimed together. Each local date and
+time can send at most one invitation. Maintenance, an empty pool or a missed
+minute skips the opportunity. A definite rejection can retry the same person
+within that minute and leaves them eligible for later slots. Rate-limit waits
+cannot extend the deadline. A possibly delivered post consumes the slot and
+lifetime limit while the worker recovers its receipt.
+
+## First checkout and renewal
 
 Run `ledger init` to install the owned relationship lookup index. Set
 `LEDGER_AUTO_INTRODUCTIONS_ENABLED=true` consistently for web and workers, then
@@ -27,7 +99,7 @@ After activation, either of these future changes can qualify:
   count as prior history. Missing dates or unresolved tool/shop history cannot
   prove a new first checkout.
 - Observed source status transition from `expired` to `activeMember`.
-  **The approved attached plan requires no checkout for renewal.**
+  Renewal does not require a checkout.
 
 Both paths require `activeMember`, a unique Slack mapping, an active human Slack
 account, no merged identity or `SLACKIDS_INELIGIBLE` exclusion, and no previous
@@ -44,7 +116,12 @@ activity from the disabled interval.
 
 ## Member experience
 
-The initial DM asks “Hi! Do you enjoy role-playing games?” with Yes/No buttons.
+The scheduled DM asks **Would you like to join The Ledger?** and briefly
+explains the optional game. **Review and opt in** opens the consent form
+directly without another DM. **No thanks** declines. Neither selection enrolls
+the member. A typed affirmative can receive the button by DM.
+
+The checkout and renewal DM asks “Hi! Do you enjoy role-playing games?” with Yes/No buttons.
 Clear typed replies in that DM/thread also work. One unclear reply may receive
 further explanation and buttons without extending the deadline. Unrelated
 threads and questions retain ordinary routing; edited or old messages do not
@@ -65,6 +142,32 @@ buttons/forms cannot restart the flow; `/ledger join` and peer invitations remai
 available. Every join path stops pending introduction delivery in the consent
 transaction. Successful joining removes old controls; an already declined or
 expired introduction still finishes deletion.
+
+## Invitation audit
+
+After a confirmed scheduled, checkout, renewal, sponsor, admin or
+invitation-bearing kudos DM, an independent `invitation_audit` outbox job
+posts to the existing **#ledger-audit** channel (`SLACK_CHANNEL_ANOMALY`).
+It runs independently of anomaly analytics. All channel readers can see the
+invited Slack ID, original Eastern send time and outcome. A plain Slack ID
+avoids pinging the invitee. No sponsor, message content, selection reason,
+source ID or paid duration appears. No receipt is posted for an uncertain DM
+until Slack delivery is confirmed. Follow-up explanations do not count twice.
+
+The `invitation` subdocument lives on the automatic introduction in
+`ledger_relationships` or on the delivered human invitation job in
+`ledger_outbox`. It stores the DM address, send time, outcome,
+`audit_channel_id`, `audit_message_ts` and `audit_outcome`. A confirmed
+join or explicit decline updates the original post. Opening or dismissing
+consent and timing out do not count as a response. Dedicated human controls
+bind the response to the recipient, Slack identity and original DM. No
+historical deliveries are broadcast by reconciliation.
+
+Only Slack's `message_not_found` causes a replacement outcome post and a new
+saved timestamp. A changed channel, missing access or transient error leaves
+the audit job to retry independently of the invitation and enrollment. Inspect
+failed jobs after restoring access. Do not resend the invitation to repair an
+audit entry.
 
 ## Durability and operations
 
@@ -91,7 +194,8 @@ a missed introduction. Never delete lifetime records or reset `posting`/`unknown
 to force a send.
 
 `/ledger-admin metrics` includes `automatic_introductions.states`,
-`uncertain_deliveries`, and `cleanup_pending`. Inspect failed `intro_*` jobs and
+`uncertain_deliveries`, `cleanup_pending`, `scheduled_slots`,
+`scheduled_responses` and `unconfirmed_disclosures`. Inspect failed `intro_*` jobs and
 sanitized `last_error` values for authorization/source errors. Cleanup retains its
 receipts and schedules another bounded poll on failure; already-deleted messages
 count as success. Replies do not enter conversation context or inference. The
@@ -107,7 +211,7 @@ uncertain receipt recovery, and cleanup while inference is offline or maintenanc
 is enabled. Existing manifest capabilities suffice: `chat:write`, `im:write`,
 `im:history`, user lookup, interactivity, and `message.im` events.
 
-Policy version 53 adds the narrow nonparticipant introduction exception.
+Policy version 56 covers scheduled invitations, channel notices and audit receipts.
 Google Doc operators must apply the complete updated policy and explicitly run
 `/ledger-admin reload-prompts`. Nothing publishes that document automatically.
 Previously reserved prompt deliveries keep their policy/text.

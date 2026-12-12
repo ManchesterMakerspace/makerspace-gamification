@@ -54,7 +54,7 @@ class SlackUI:
     def confirm_human(self, member_id, client):
         user = client.users_info(user=self.ledger.sources.slack_id(member_id))["user"]
         self.ledger.store.atomic(lambda s: s.put("ledger_catalog", {"_id": f"identity:{member_id}", "deactivated": bool(user.get("deleted")), "bot": bool(user.get("is_bot")), "at": now()}))
-        if user.get("deleted") or user.get("is_bot") or user.get("id") == "USLACKBOT":
+        if user.get("deleted") or user.get("is_bot") or user.get("is_app_user") or user.get("id") == "USLACKBOT":
             raise Denied("Choose an active human Slack member.")
 
     def open(self, client, body, view):
@@ -86,13 +86,15 @@ class SlackUI:
                                   for block in view.get("blocks", [])]}
 
     def queue(self, member_id, command, key):
-        self.ledger.store.atomic(lambda s: enqueue(s, "ledger_inbox", key, "command", {"member_id": member_id, "command": command}))
+        from .invitation_history import enqueue_request
+        self.ledger.store.atomic(lambda s: enqueue_request(s, "ledger_inbox", key, "command",
+                                                          {"member_id": member_id, "command": command}))
 
-    def join_view(self, actor, sponsor=None):
+    def join_view(self, actor, sponsor=None, *, invitation=None):
         participant = self.ledger.participant(actor)
         if participant and participant["opted_in"]:
             return views.participation(self.ledger, actor)
-        return views.consent(sponsor)
+        return views.consent(sponsor, invitation=invitation)
 
     def command(self, body, client):
         raw_actor = body.get("user_id") or body.get("user")
@@ -328,10 +330,11 @@ class SlackUI:
             if not data.get("agree"):
                 raise ValueError("Explicitly choose to participate to continue.")
             self.confirm_human(actor, client)
-            self.ledger.join(actor, meta.get("sponsor"), introduction=meta.get("introduction"))
+            self.ledger.join(actor, meta.get("sponsor"), introduction=meta.get("introduction"),
+                             invitation=meta.get("invitation"))
             return {"response_action": "update", "view": views.participation(self.ledger, actor, "Opt-in saved")}
         if callback == "leave_confirm":
-            self.ledger.leave(actor)
+            self.ledger.leave(actor, body["user"]["id"])
             return {}
         if callback == "admin_invitation":
             from .admin_access import invite, require_command
@@ -545,6 +548,9 @@ class SlackUI:
         if name in ("intro_yes", "intro_no", "intro_open"):
             from .introductions import action as introduction_action
             return introduction_action(self, body, client, actor)
+        if name in ("invitation_join", "invitation_decline"):
+            from .invitation_audit import action as invitation_action
+            return invitation_action(self, body, client, actor)
         if name == "admin_avatar_generate":
             from . import admin_avatars
             selection = json.loads(value)
@@ -780,7 +786,8 @@ def build_app(ui, token, signing_secret, team_id, bot_id, client=None):
             ack()
         except (ValueError, KeyError, TypeError) as error:
             ack()
-            if body.get("actions", [{}])[0].get("action_id") in ("intro_yes", "intro_no", "intro_open"):
+            if body.get("actions", [{}])[0].get("action_id") in (
+                    "intro_yes", "intro_no", "intro_open", "invitation_join", "invitation_decline"):
                 # Stale introduction controls must not create an untracked game DM.
                 return
             actor = ui.actor(body)
@@ -803,6 +810,11 @@ def build_app(ui, token, signing_secret, team_id, bot_id, client=None):
         event = body.get("event", {})
         supported = {"app_home_opened", "app_mention", "message", "member_joined_channel", "member_left_channel", "user_change"}
         if event.get("type") in supported:
-            ui.ledger.store.atomic(lambda s: enqueue(s, "ledger_inbox", "slack:" + body["event_id"], "slack_event", event))
+            from .invitation_history import record, withdrawal
+            def accept(s):
+                if withdrawal(event):
+                    record(s, uid=event["user"], block="withdrawn")
+                enqueue(s, "ledger_inbox", "slack:" + body["event_id"], "slack_event", event)
+            ui.ledger.store.atomic(accept)
         ack()
     return app

@@ -111,6 +111,7 @@ class AnomalyAccess:
             raise Denied("Anomaly channel could not be resolved.")
         channel = _object(self.slack.conversations_info(channel=channel_id), "channel")
         if (channel.get("id") != channel_id or channel.get("is_member") is not True or
+                channel.get("is_mpim") or channel.get("is_im") or
                 channel.get("is_archived") is not False or channel.get("is_ext_shared") is True):
             raise Denied("The anomaly channel must be active, joined by The Ledger, and not externally shared.")
         if not _CHANNEL.fullmatch(configured) and channel.get("name") != configured:
