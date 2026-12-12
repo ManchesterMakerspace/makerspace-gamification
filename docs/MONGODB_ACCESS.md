@@ -9,6 +9,18 @@ The worker writes through `LEDGER_URI`. The `ledger_checkout_suggestions` owner 
 is added. `ledger init` adds a `(kind, slack_id)` relationship index. Member,
 checkout, tool, shop, and Slack-link reads use the existing read-only source role.
 
+Scheduled invitations also read volunteer credits and tasks. The private
+member projection includes continuous paid membership months. The existing
+`ledger_context` 30-day address index supplies post references. Candidate
+pages and their manifests expire via the existing `ledger_catalog` TTL index.
+That collection also holds permanent channel disclosure timestamps and the
+history reconciliation marker. `ledger_relationships` retains member and Slack
+identity guards and withdrawal evidence. Confirmed automatic introductions
+and human DM jobs in `ledger_outbox` retain their respective invitation and
+audit Slack addresses. Reconciliation projects only IDs for matched retained
+withdrawals. No source write, collection, remove privilege or new index is
+needed for scheduling or audit updates.
+
 The optional anomaly service uses a separate, manifest-derived
 `ledger_anomaly_source_reader` role with exact per-collection `find` and
 `changeStream` actions, never source writes. It does not alter the normal Ledger

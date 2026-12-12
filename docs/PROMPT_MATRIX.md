@@ -1,5 +1,12 @@
 # Prompt Matrix Template: design and operation
 
+Version 56 adds [scheduled introductions](INTRODUCTIONS.md), the shared
+lifetime exclusions, post-disclosure Slack activity and dedicated invitation
+receipts in #ledger-audit. Python owns candidate ranking, delivery, consent
+and audit updates. Operators using a Google Doc override must copy the complete
+version 56 matrix and explicitly run `/ledger-admin reload-prompts`. This does
+not alter previously reserved deliveries.
+
 Version 55 adds [weekly tool photos](TOOL_PHOTOS.md), including independent
 review, public display, participation and XP rules. Bring any Google Doc
 override up to date and explicitly reload it with `/ledger-admin reload-prompts`.

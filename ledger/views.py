@@ -86,16 +86,25 @@ def values(body):
     return out
 
 
-def consent(sponsor=None, *, introduction=None):
+INVITATION_PRIVACY = (
+    " After a notice in an approved channel, The Ledger may use the fact that you posted or replied there "
+    "in the past 30 days to prioritize a one-time invitation. It ignores the content for this purpose. "
+    "Turning off observation also stops automatic invitations. The audit channel records your Slack ID, "
+    "invitation time and response.")
+
+
+def consent(sponsor=None, *, introduction=None, invitation=None):
     view = modal("consent", "Join The Ledger", [
         section("The Ledger recognizes learning, mentoring, and community contribution. Joining imports verified makerspace history and invites you to private game channels."),
         section("If you opt out, channel access and game announcements stop. Your skills and XP are retained and eligible makerspace activity continues accruing silently. Peer-addressed kudos may still be delivered, but earns no kudos XP while you are opted out."),
-        section("The Ledger customizes messages using relevant game facts. Observation is on by default for eligible members, independently of joining. After an explanatory notice, engagement proposals can use activity in configured Ledger channels. These proposals never change XP or ranks or send recognition messages. To opt out, use /ledger preferences and uncheck Allow observation. Joining, observation, and arrival mentions are separate choices. Participation never changes tool safety clearances. Checkout suggestions use your own posts and replies from the past 30 days in any channel The Ledger has joined, including private channels. Disable observation to exclude Slack activity. Checkouts and completed volunteer work still inform suggestions. Your paragraph can appear on WelcomePi after a local fob tap. Use /ledger suggestions to request it privately."),
+        section("The Ledger customizes messages using relevant game facts. Observation is on by default for eligible members, independently of joining. After an explanatory notice, engagement proposals can use activity in configured Ledger channels. These proposals never change XP or ranks or send recognition messages. To opt out, use /ledger preferences and uncheck Allow observation. Joining, observation, and arrival mentions are separate choices. Participation never changes tool safety clearances. Checkout suggestions use your own posts and replies from the past 30 days in any channel The Ledger has joined, including private channels. Disable observation to exclude Slack activity. Checkouts and completed volunteer work still inform suggestions. Your paragraph can appear on WelcomePi after a local fob tap. Use /ledger suggestions to request it privately." + INVITATION_PRIVACY),
         checkbox("agree", "I choose to participate")], {"sponsor": sponsor}, "Opt in")
     if introduction is not None:
         from .introductions import EXPLANATION
         view["blocks"].insert(0, section(EXPLANATION))
         view["private_metadata"] = json.dumps({"introduction": introduction})
+    elif invitation is not None:
+        view["private_metadata"] = json.dumps({"invitation": invitation})
     return view
 
 
@@ -291,7 +300,7 @@ def preferences(ledger, member):
     p = ledger.preference_profile(member)
     pref = p.get("preferences", {})
     return modal("preferences_save", "Ledger preferences", [
-        section("Observation is on by default for eligible members, whether or not you join The Ledger. To opt out, uncheck Allow observation and save. After an explanatory notice, engagement proposals can use new eligible activity in configured Ledger channels, kudos issuance metadata, and verified volunteer activity. Original kudos text and DMs are excluded. Engagement proposals are audit-only and do not change XP or ranks or send recognition messages. Checkout suggestions use your own posts and replies from the past 30 days in any channel The Ledger has joined, including private channels. Disable observation to exclude Slack activity. Checkouts and completed volunteer work still inform suggestions. Your paragraph can appear on WelcomePi after a local fob tap. Use /ledger suggestions to request it privately. Game participation and arrival mentions are separate. Ask staff about the audit process."),
+        section("Observation is on by default for eligible members, whether or not you join The Ledger. To opt out, uncheck Allow observation and save. After an explanatory notice, engagement proposals can use new eligible activity in configured Ledger channels, kudos issuance metadata, and verified volunteer activity. Original kudos text and DMs are excluded. Engagement proposals are audit-only and do not change XP or ranks or send recognition messages. Checkout suggestions use your own posts and replies from the past 30 days in any channel The Ledger has joined, including private channels. Disable observation to exclude Slack activity. Checkouts and completed volunteer work still inform suggestions. Your paragraph can appear on WelcomePi after a local fob tap. Use /ledger suggestions to request it privately. Game participation and arrival mentions are separate. Ask staff about the audit process." + INVITATION_PRIVACY),
         checkbox("observation", "Allow observation", pref.get("observation", True)),
         checkbox("arrival_mentions", "Allow arrival mentions", pref.get("arrival_mentions", True)),
         section("Personalized fantasy avatars use your profile, verified progress, your observed Ledger posts and your conversations with The Ledger. Disable avatars to use the default character image. An optional reference image replaces your Slack profile photo; validation runs in the background."),

@@ -23,7 +23,7 @@ from .storage import connect, connect_database, enqueue, now
 from .slack_client import SlackCallDebugClient
 from .worker import Worker, ingest_mqtt
 from .anomaly.slack import ANOMALY_KINDS
-from . import suggestions
+from . import invitation_notices, scheduled_invitations, suggestions
 
 
 CHANNEL_KINDS = ["remove", "invite", "provision_slot", "review_channel_invite", "intro_maintain"]
@@ -41,6 +41,8 @@ def periodic_reconcile_key(timestamp):
 
 def outbox_filters(queue):
     """Disjoint lanes: slow routine delivery cannot claim interactive/results work."""
+    if queue == "invitations":
+        return {"kinds": scheduled_invitations.KINDS}
     if queue == "suggestions":
         return {"kinds": suggestions.KINDS}
     if queue == "avatars":
@@ -53,7 +55,8 @@ def outbox_filters(queue):
         return {"kinds": RESULT_KINDS}
     if queue == "interactive":
         return {"kinds": INTERACTIVE_KINDS}
-    return {"exclude": CHANNEL_KINDS + RESULT_KINDS + INTERACTIVE_KINDS + HOME_KINDS + AVATAR_KINDS + ANOMALY_KINDS + suggestions.KINDS}
+    return {"exclude": CHANNEL_KINDS + RESULT_KINDS + INTERACTIVE_KINDS + HOME_KINDS + AVATAR_KINDS
+            + ANOMALY_KINDS + suggestions.KINDS + scheduled_invitations.KINDS}
 
 
 def database_ledger():
@@ -151,7 +154,7 @@ def bootstrap(ledger, client):
 def main():
     parser = argparse.ArgumentParser(description="The Ledger")
     parser.add_argument("action", choices=["init", "bootstrap", "serve", "worker", "reconcile", "dry-run",
-                                           "suggestions-dry-run", "suggestions-backfill", "prompt-matrix",
+                                           "suggestions-dry-run", "suggestions-backfill", "invitations-dry-run", "prompt-matrix",
                                            "prepare-reads", "slack-check"])
     parser.add_argument("--socket", action="store_true", help="For slack-check: open a temporary Socket Mode connection; stop normal ingress first")
     parser.add_argument("--member", help="Rails member ID for suggestions-dry-run")
@@ -214,7 +217,10 @@ def main():
     ledger, composer, client = dependencies()
     ledger.store.ready()
     ledger.sources.ready()
-    if args.action == "suggestions-dry-run":
+    if args.action == "invitations-dry-run":
+        from .invitation_candidates import dry_run
+        print(json.dumps(dry_run(Worker(ledger, composer, client), now())))
+    elif args.action == "suggestions-dry-run":
         if not args.member:
             parser.error("--member is required for suggestions-dry-run")
         worker = Worker(ledger, composer, client)
@@ -233,6 +239,8 @@ def main():
         ledger.store.indexes()
         ledger.seed()
         ledger.backfill_sponsor_invitations()
+        from .invitation_history import reconcile
+        reconcile(ledger)
     elif args.action == "bootstrap":
         bootstrap(ledger, client)
     elif args.action == "dry-run":
@@ -260,9 +268,17 @@ def main():
             last_home_scan = 0
             last_avatar_scan = None
             last_suggestion_scan = None
+            last_invitation_scan = last_notice_scan = None
             last_metrics = 0
             while not stop.is_set():
                 try:
+                    if queue == "invitations":
+                        if last_invitation_scan is None or time.monotonic() - last_invitation_scan >= 3:
+                            scheduled_invitations.schedule(ledger, now())
+                            last_invitation_scan = time.monotonic()
+                    if queue == "outbox" and (last_notice_scan is None or time.monotonic() - last_notice_scan >= 60):
+                        invitation_notices.schedule(ledger.store, now())
+                        last_notice_scan = time.monotonic()
                     if queue == "suggestions" and not suggestions.enabled():
                         stop.wait(5)
                         continue
@@ -309,6 +325,8 @@ def main():
                     logging.warning("Worker queue %s unavailable: %s", queue, type(exc).__name__)
                     stop.wait(2)
         queues = ["inbox", "outbox", "channels", "engagement", "results", "interactive", "homes", "avatars", "suggestions"] if args.queue == "all" else [args.queue, "homes"] if args.queue == "outbox" else [args.queue]
+        if "outbox" in queues:
+            queues.append("invitations")
         threads = [Thread(target=run, args=(q,), name=q, daemon=True) for q in queues]
         for thread in threads:
             thread.start()

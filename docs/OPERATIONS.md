@@ -31,7 +31,9 @@ Production ingress uses Gunicorn in the supplied Linux image. `ledger serve` is 
 
 ## Staff-reviewed pilot
 
-Start with staff volunteers and a few willing members. No bulk invitation is sent by startup. Use explicit sponsorship or let members DM the bot and accept consent. Optional [once-ever introductions](INTRODUCTIONS.md) default off, baseline without messaging, and react only to future first checkouts or observed renewals. Pilot before broad enablement with `LEDGER_AUTO_INTRODUCTIONS_ENABLED=true`; inspect `automatic_introductions` in `/ledger-admin metrics` for uncertain delivery and pending cleanup.
+Start with staff volunteers and a few willing members. Use explicit sponsorship or let members DM the bot and accept consent. [Once-ever introductions](INTRODUCTIONS.md) default off. `LEDGER_AUTO_INTRODUCTIONS_ENABLED` baselines before future first checkout and renewal offers. `LEDGER_SCHEDULED_INVITATIONS_ENABLED` separately enables two additional slots each day.
+
+Follow the [scheduled invitation rollout and rollback checklist](SCHEDULED_INVITATIONS_PLAN.md). Check audit channel access first. Run `ledger init` to reconcile historical exclusions, then `ledger invitations-dry-run` for aggregate counts and availability. Inspect `automatic_introductions` in `/ledger-admin metrics` for empty, missed, rejected and uncertain slots, pending cleanup, unconfirmed notices, declines and joins. Audit failure never authorizes resending a member DM.
 
 Verify in the real workspace:
 

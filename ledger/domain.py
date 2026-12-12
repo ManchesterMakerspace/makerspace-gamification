@@ -131,11 +131,12 @@ class Ledger:
         ranks = self.store.get("ledger_catalog", "rank_display")["ranks"]
         return deepcopy(ranks[slot - 1]) if slot else {"slot": 0, "name": "Participant", "emoji": ""}
 
-    def join(self, member_id, sponsor=None, *, introduction=None):
-        return self.tx("_join", member_id, sponsor, introduction)
+    def join(self, member_id, sponsor=None, *, introduction=None, invitation=None):
+        return self.tx("_join", member_id, sponsor, introduction, invitation)
 
-    def _join(self, member_id, sponsor, introduction=None):
+    def _join(self, member_id, sponsor, introduction=None, invitation=None):
         from .introductions import joined, validate_consent
+        from .invitation_history import record
         if introduction is not None:
             validate_consent(self, member_id, introduction)
         if (self.store.get("ledger_catalog", "control") or {}).get("paused"):
@@ -147,10 +148,14 @@ class Ledger:
         identity = self.store.get("ledger_catalog", f"identity:{member_id}") or {}
         if identity.get("deactivated") or identity.get("bot"):
             raise Denied("Your Slack identity is deactivated.")
+        record(self.store, member_id, self.sources.slack_id(member_id), block="participant")
         p = self.participant(member_id)
         if p and p["opted_in"]:
             joined(self, member_id)
             return p
+        if invitation is not None:
+            from .invitation_audit import accept
+            sponsor = accept(self, invitation, member_id)
         first = not p
         if first:
             preferences = self.preference_profile(member_id)
@@ -210,10 +215,14 @@ class Ledger:
         request(self, member_id, f"join:{p['consent_generation']}")
         return p
 
-    def leave(self, member_id):
-        return self.tx("_leave", member_id)
+    def leave(self, member_id, slack_id=None):
+        return self.tx("_leave", member_id, slack_id)
 
-    def _leave(self, member_id):
+    def _leave(self, member_id, slack_id=None):
+        from .invitation_history import record
+        from .introductions import withdraw
+        record(self.store, member_id, slack_id, block="withdrawn")
+        withdraw(self.store, member_id)
         p = self.participant(member_id)
         if not p:
             return
@@ -382,6 +391,9 @@ class Ledger:
         # An excluded account may receive ordinary kudos, but the invitation
         # choice is silently suppressed and never becomes an invitation record.
         invite = bool(invite and not self.is_ineligible(giver) and not self.is_ineligible(recipient))
+        if invite:
+            from .invitation_history import record
+            record(self.store, recipient, self.sources.slack_id(recipient), block="peer_invitation")
         evidence = {"_id": f"kudos:{key}", "kind": "kudos", "giver": giver, "recipient": recipient,
                     "message": message, "emoji": selected_emoji(emoji), "shop": shop, "tool": tool, "shop_name": (shop_doc or {}).get("name"),
                     "tool_name": (tool_doc or {}).get("name"), "public": bool(public), "invite": bool(invite),
@@ -438,6 +450,8 @@ class Ledger:
             raise Denied("That member cannot receive a sponsorship invitation.")
         self.touch(giver)
         invited_at = now()
+        from .invitation_history import record
+        record(self.store, recipient, self.sources.slack_id(recipient), block="peer_invitation")
         if existing:
             rel = existing
         else:
@@ -856,6 +870,9 @@ class Ledger:
             p.update(preferences=preferences, revision=p["revision"] + 1,
                      observation_generation=p.get("observation_generation", 0) + 1)
             d.save_preference_profile(p)
+            if observation_changed:
+                from .invitation_history import record
+                record(s, member_id, d.sources.slack_id(member_id), touch=True)
             if observation_changed and not observation:
                 from .suggestions import invalidate_chat
                 invalidate_chat(d, member_id)

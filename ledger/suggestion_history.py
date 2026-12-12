@@ -46,7 +46,7 @@ def enqueue_page(store, run, method="channels", channel="", thread="", cursor=""
 def ref(channel, msg, clock):
     ts, uid = msg.get("ts"), msg.get("user")
     at = stamp(ts)
-    if (msg.get("type", "message") != "message" or msg.get("subtype") or msg.get("bot_id") or msg.get("app_id")
+    if (msg.get("type", "message") != "message" or msg.get("subtype") or msg.get("bot_id") or msg.get("app_id") or msg.get("bot_profile")
             or not isinstance(uid, str) or not re.fullmatch(r"[UW][A-Z0-9]+", uid) or uid == "USLACKBOT"
             or not at or not clock - timedelta(days=30) < at <= clock):
         return None
@@ -57,7 +57,7 @@ def ref(channel, msg, clock):
 def live_event(ledger, event):
     # Bounds for old-parent threads are supplemented by incoming channel replies.
     if (enabled("OBSERVATION") and event.get("type") == "message" and event.get("channel_type") in ("channel", "group")
-            and event.get("channel") and event.get("thread_ts")):
+            and event.get("channel") and not event["channel"].startswith("D")):
         row = ref(event["channel"], event, now())
         if row and not (ledger.store.get("ledger_catalog", "control") or {}).get("paused"):
             try:

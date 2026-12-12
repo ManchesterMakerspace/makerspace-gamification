@@ -6,7 +6,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from slack_sdk.errors import SlackApiError
 
 from .domain import Denied, Ledger
-from .messages import button, escape, section
+from .messages import escape, section
 from .review_notifications import channel_id
 from .sources import sid
 from .storage import enqueue
@@ -148,6 +148,8 @@ def invite(ledger, actor, target, sender, message, key):
             chosen_sender = " ".join(str(member.get(k) or "").strip() for k in ("firstname", "lastname")).strip() or "A makerspace administrator"
         d.touch(actor)
         d.touch(target)
+        from .invitation_history import record
+        record(s, target, d.sources.slack_id(target), block="peer_invitation")
         return enqueue(s, "ledger_outbox", "admin-invitation:" + key, "admin_invitation",
             {"actor": actor, "member_id": target, "sender": chosen_sender, "message": message_text})
     return ledger.store.atomic(run)
@@ -225,6 +227,7 @@ def deliver_review_invite(worker, job):
 
 
 def deliver_invitation(worker, job):
+    from .invitation_audit import controls, peer_receipt
     p = job["payload"]
     require_command(worker.ledger, p["actor"])
     worker.ledger.admin(p["actor"])
@@ -240,12 +243,13 @@ def deliver_invitation(worker, job):
         text += "\n\n" + personalized
         blocks.extend(section(personalized[i:i + 2900]) for i in range(0, len(personalized), 2900))
     blocks.extend([section("Joining is your choice. Review the participation notice before opting in."),
-        {"type": "actions", "elements": [button("Join The Ledger", "join", "")]}])
+        controls(job, "Join The Ledger")])
     dm = worker.slack.conversations_open(users=uid)["channel"]["id"]
     worker.assert_live_job(job)
     require_command(worker.ledger, p["actor"])
     worker.ledger.admin(p["actor"])
     if not invitation_eligible(worker.ledger, p["member_id"]):
         raise Denied("Invitation is no longer eligible.")
-    worker.slack.chat_postMessage(channel=dm, text=text, blocks=blocks,
+    response = worker.slack.chat_postMessage(channel=dm, text=text, blocks=blocks,
         client_msg_id=str(uuid5(NAMESPACE_URL, job["_id"])))
+    worker.store.atomic(lambda s: peer_receipt(s, job, uid, dm, response["ts"]))

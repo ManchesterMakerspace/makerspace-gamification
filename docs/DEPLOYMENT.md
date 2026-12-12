@@ -14,6 +14,10 @@ Copy `.env.example` to `.env` and supply:
 | --- | --- |
 | `MLAB_URI`, `LEDGER_URI` | Reachable Mongo URIs with separate [restricted database credentials](MONGODB_ACCESS.md) |
 | `SLACK_*` | Bot token, signing secret, workspace ID, and bot user ID from the installed app |
+| `SLACK_CHANNEL_ANOMALY` | Existing internal audit channel name or ID, default `ledger-audit`. Invite the bot and review member access before starting delivery. All dedicated invitation receipts identify recipients here. |
+| `LEDGER_AUTO_INTRODUCTIONS_ENABLED` | Default `false`. Independently enables future first checkout and renewal offers. |
+| `LEDGER_SCHEDULED_INVITATIONS_ENABLED` | Default `false`. Enables daily 10:24 AM and 6:06 PM Eastern slots and approved channel disclosures. |
+| `LEDGER_INVITATION_NOTICE_CHANNEL_IDS` | Comma-separated approved channel IDs, default empty. With observation on, the bot publishes one notice per approved joined channel. |
 | `SLACK_SOCKET_MODE`, `SLACK_APP_TOKEN` | Optional outbound Socket Mode: set `true` and an `xapp-` token with `connections:write`; also enable Socket Mode in Slack |
 | `MQTT_*` | Reachable existing broker and its credentials/TLS setting |
 | `LEDGER_WEB_PORT` | Host loopback port for the web service; defaults to `3000`, or choose a free port such as `3001` |
@@ -55,6 +59,13 @@ Use this hostname in every URL in [slack-manifest.json](../slack-manifest.json),
 Slack callbacks must reach those paths without a Cloudflare Access login, JavaScript challenge, redirect, cache response, or body rewrite. Scope any necessary Cloudflare exceptions to the dedicated callback paths. Slack signature/timestamp verification remains enabled in Bolt and is the callback authentication boundary. Keep normal outbound connectivity for the tunnel, Slack, Mongo, MQTT, and model downloads. Never point this hostname at `ledger-ai`.
 
 ## Start and verify
+
+Follow the [invitation rollout checklist](SCHEDULED_INVITATIONS_PLAN.md)
+before starting new workers. Leave scheduling disabled for the initial
+deployment. After `ledger init`, use
+`docker compose run --rm --no-deps ledger-accounting ledger invitations-dry-run`
+to inspect aggregate eligibility. The existing delivery service runs a
+dedicated scheduled worker thread. Do not add another cron schedule.
 
 Create the Slack app using the [setup guide](SLACK.md) to obtain its credentials; complete request-URL verification after the web service and tunnel are reachable. Deploy the ChangeStream2MQTT exclusion first, as described in [operations](OPERATIONS.md).
 

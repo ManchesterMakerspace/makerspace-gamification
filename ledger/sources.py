@@ -49,6 +49,9 @@ SUGGESTION_FIELDS = {
     "eventbrite_events": "organization_id eventbrite_id name starts_at ends_at status invalidated_at",
 }
 
+# Do not add tenure to general member projections, MQTT or chat.
+INVITATION_FIELDS = ["role", "status", "expirationTime", "continuous_paid_membership_months"]
+
 
 def object_id(value):
     if isinstance(value, str) and ObjectId.is_valid(value):
@@ -89,6 +92,11 @@ class Sources:
         selector = {"$and": [query, {"_id": {"$gt": after}}]} if after is not None else query
         with timeout(3):
             return list(self.db[name].find(selector, projection(fields)).sort("_id", 1).limit(limit).max_time_ms(3000))
+
+    def invitation_members(self, query, limit):
+        with timeout(3):
+            return list(self.db.members.find({**query, "merged_at": None}, projection(INVITATION_FIELDS))
+                        .sort("_id", 1).limit(limit).max_time_ms(3000))
 
     def rows(self, name, query=None):
         if name not in FIELDS:
@@ -310,6 +318,11 @@ class Sources:
 
 
 class MemorySources(Sources):
+    def invitation_members(self, query, limit):
+        rows = sorted(self.data["members"], key=lambda row: row["_id"])
+        return [{k: v for k, v in row.items() if k == "_id" or k in INVITATION_FIELDS}
+                for row in rows if matches(row, {**query, "merged_at": None})][:limit]
+
     def photo_tools(self, tool_id=None):
         return [{**{k: v for k, v in row.items() if k in
                     ("_id", "name", "shop_id", "disabled", "out_of_service", "last_photo_added_at")},

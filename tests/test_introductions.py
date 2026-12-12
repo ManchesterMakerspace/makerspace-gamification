@@ -121,6 +121,7 @@ def test_renewal_requires_no_checkout_in_attached_plan(setup):
     intro.observe(setup[0], MID)
     drain(setup, "intro_send")
     assert intro.record(setup[1], MID)["trigger"] == "renewal"
+    assert len(setup[1].select("ledger_outbox", {"kind": "invitation_audit"})) == 1
     assert setup[5].chat_postMessage.call_count == 1
 
 
@@ -133,6 +134,7 @@ def test_facilities_checkout_does_not_consume_first_nonfacilities(setup):
     intro.observe(setup[0], MID)
     drain(setup, "intro_send")
     assert setup[5].chat_postMessage.call_count == 1
+    assert len(setup[1].select("ledger_outbox", {"kind": "invitation_audit"})) == 1
 
 
 @pytest.mark.parametrize("case", ["historical", "missing_date", "revoked_history", "unknown_tool"])
@@ -176,7 +178,7 @@ def test_ineligible_members_are_never_introduced(setup, monkeypatch, case):
 
 def test_new_member_first_seen_after_activation_can_qualify(setup):
     baseline(setup)
-    setup[2].data["members"].append({"_id": oid(20), "status": "activeMember"})
+    setup[2].data["members"].append({**setup[2].data["members"][1], "_id": oid(20)})
     setup[2].data["slack_users"].append({"_id": oid(120), "member_id": oid(20), "slack_id": "U20"})
     checkout(setup, member=20)
     intro.observe(setup[0], str(oid(20)))
@@ -516,7 +518,7 @@ def test_source_merge_cannot_repeat_intro_for_same_slack_identity(setup):
     question(setup)
     reply(setup, "no")
     setup[2].data["members"][0]["merged_at"] = setup[-1][0]
-    setup[2].data["members"].append({"_id": oid(20), "status": "activeMember"})
+    setup[2].data["members"].append({**setup[2].data["members"][1], "_id": oid(20)})
     setup[2].data["slack_users"][0]["member_id"] = oid(20)
     checkout(setup, member=20, identifier=502)
     intro.observe(setup[0], str(oid(20)))

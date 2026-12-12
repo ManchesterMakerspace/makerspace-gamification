@@ -57,6 +57,13 @@ The shared [Prompt Matrix Template](ledger/prompts/prompt_matrix.xml.md) codifie
 
 ## Member experience
 
+Optional [scheduled invitations](docs/INTRODUCTIONS.md) offer active, eligible
+members a one-time choice at 10:24 AM and 6:06 PM Eastern. The feature defaults
+off and shares a lifetime limit with checkout and renewal introductions.
+Only a submitted consent form enrolls a member. Confirmed invitation DMs and
+their outcomes are recorded in **#ledger-audit**. Review channel membership
+before deployment using the [rollout checklist](docs/SCHEDULED_INVITATIONS_PLAN.md).
+
 | Command | Purpose |
 | --- | --- |
 | `/ledger join` | Read consent and explicitly opt in; chatting with the bot also offers onboarding |
