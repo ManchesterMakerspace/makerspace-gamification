@@ -256,6 +256,7 @@ def main():
         def run(queue):
             last = 0
             last_ticket_scan = 0
+            last_photo_scan = None
             last_home_scan = 0
             last_avatar_scan = None
             last_suggestion_scan = None
@@ -272,6 +273,10 @@ def main():
                         from .read_metrics import log_metrics
                         log_metrics()
                         last_metrics = time.monotonic()
+                    if queue == "inbox" and (last_photo_scan is None or time.monotonic() - last_photo_scan >= 30):
+                        from .tool_photos import schedule
+                        schedule(ledger, now())
+                        last_photo_scan = time.monotonic()
                     if queue == "inbox" and time.monotonic() - last >= RECONCILE_INTERVAL_SECONDS:
                         ledger.store.atomic(lambda s: enqueue(s, "ledger_inbox", periodic_reconcile_key(time.time()), "reconcile", {}))
                         if time.monotonic() - last_ticket_scan >= 3600:

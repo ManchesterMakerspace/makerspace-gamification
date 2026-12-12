@@ -197,6 +197,9 @@ class Quests:
     def detail(self, member, selected):
         self.l.require(member)
         prefix, key = selected.split(":", 1)
+        if prefix == "photo":
+            from .tool_photos import available
+            return available(self.l, member, key)
         if prefix == "q":
             q = self.l.store.get("ledger_quests", key)
             if not q:
@@ -223,7 +226,8 @@ class Quests:
             from .quest_discovery import QuestDiscovery
             return QuestDiscovery(self.l, member).options(search)
         rows = [("q:" + q["_id"], q["title"]) for q in self.listing(member, search)]
-        for prefix, collection, query in [("c", "ledger_catalog", {"kind": "challenge", "active": True}),
+        for prefix, collection, query in [("photo", "ledger_quests", {"kind": "tool_photo_quest", "status": "collecting"}),
+                ("c", "ledger_catalog", {"kind": "challenge", "active": True}),
                 ("g", "ledger_quests", {"$or": [{"status": "open"},
                     {"kind": {"$in": list(REVIEWED_KINDS)}, "quest_type": "cooperative", "status": "published"}]})]:
             for row in self.l.store.select(collection, query):

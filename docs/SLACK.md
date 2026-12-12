@@ -1,5 +1,11 @@
 # Slack application manifest and installation
 
+[Tool photo quests](TOOL_PHOTOS.md) use existing `files:read`, `files:write`,
+DM, interactive modal and chat permissions. Configure private staff review
+and register Ledge Chat. Use `/ledger-quests` to browse, **Submit photo**
+to respond, and **Review photo** or `/ledger-admin review-photo <entry>`
+for authorized review. No additional slash command or AI endpoint is needed.
+
 Use `/ledger suggestions` to receive your current checkout recommendation by DM. Future revisions edit the same message. `/ledger suggestions stop` stops updates. Both are independent of game opt-in. These [recommendations](CHECKOUT_SUGGESTIONS.md) can draw on your own recent messages in joined public and private channels while observation is on. They never quote channel text on WelcomePi. `/ledger preferences` controls observation.
 
 Optional [once-ever introductions](INTRODUCTIONS.md) ask eligible never-joined

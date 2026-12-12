@@ -33,6 +33,12 @@ def watched(collection):
 def activities(store, collection, doc):
     """Yield activity locators, mutable field owners, and bounded review facts."""
     kind = doc.get("kind")
+    if collection == "ledger_evidence" and kind == "tool_photo_entry":
+        yield None, doc, {"type": "Tool photograph", "title": doc["title"], "member": doc["member_id"],
+            "description": f"{doc['reward']} XP. Confirm the tool and suitability for public display.",
+            "status": doc["status"], "pending": doc["status"] in ("pending", "import_failed"),
+            "photo": doc["photo"], "reviewer": doc.get("reviewer"), "reason": doc.get("reason")}
+        return
     raw_contributions = doc.get("contributions")
     # Sparse legacy records are data, not evidence of a reviewable contribution.
     contributions = {m: c for m, c in (raw_contributions.items() if isinstance(raw_contributions, dict) else ())
@@ -151,7 +157,8 @@ def reconcile(store):
     if not channel_id():
         return
     pending = {
-        "ledger_evidence": [{"kind": {"$in": ["submission", "quest_submission"]}, "status": "pending"}],
+        "ledger_evidence": [{"kind": {"$in": ["submission", "quest_submission"]}, "status": "pending"},
+                            {"kind": "tool_photo_entry", "status": {"$in": ["pending", "import_failed"]}}],
         "ledger_quests": [{"kind": {"$in": list(REVIEWED_KINDS)}, "status": "pending_review"}, {"status": "open"}],
         "ledger_relationships": [{"kind": "quest_project", "status": "open"}],
     }
@@ -219,6 +226,9 @@ def render(payload, facts):
     if isinstance(photo, dict) and photo.get("id") and photo.get("available", True):
         blocks.append({"type": "image", "slack_file": {"id": photo["id"]},
                        "alt_text": "Participant-provided quest example photo"})
+    if facts["pending"] and facts["type"] == "Tool photograph":
+        blocks.append({"type": "actions", "elements": [
+            button("Review photo", "tool_photo_review", payload["activity_id"])]})
     if facts["pending"] and facts.get("generated_quest"):
         blocks.append({"type": "actions", "elements": [button("Review quest", "review_ledger_quest", payload["activity_id"])]})
     return "\n".join(lines), blocks

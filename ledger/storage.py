@@ -27,7 +27,7 @@ def owned(name):
 def display_keys(collection, doc):
     if isinstance(doc.get("title"), str) and (
             collection == "ledger_catalog" and doc.get("kind") == "challenge" or
-            collection == "ledger_quests" and doc.get("status") == "open"):
+            collection == "ledger_quests" and doc.get("status") in ("open", "collecting")):
         doc["title_key"] = doc["title"].casefold()
     return doc
 
