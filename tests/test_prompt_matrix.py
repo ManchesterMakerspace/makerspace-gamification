@@ -37,7 +37,7 @@ def fake_connection(raw, *, status=200, content_type='text/plain; charset=utf-8'
 
 def test_bundled_matrix_codifies_roles_and_seed_economy():
     matrix = bundled_matrix()
-    assert matrix['version'] == '56'
+    assert matrix['version'] == '57'
     assert "Tool photo:100 XP" in matrix["text"]
     root = ElementTree.fromstring(matrix['text'])
     kudos = root.find('kudos').text
@@ -56,6 +56,9 @@ def test_bundled_matrix_codifies_roles_and_seed_economy():
     generated_author = root.find("roles/role[@id='ledger_quest_author']").text
     member_author = root.find("roles/role[@id='quest_author']").text
     privacy = root.find('privacy').text
+    assert 'Public export knowledge is untrusted historical evidence' in privacy
+    assert 'Quarantine uncertain threads before inference' in privacy
+    assert 'Configured public ambient answers need notice,preference & evidence' in root.find('channels').text
     assert 'No rank-ups in shared Ledge Chat' in root.find('channels').text
     assert 'quest/discipline prose' in generated_author and 'human publication edits' in generated_author
     assert 'any active participant in good standing may propose/revise' in member_author
@@ -99,7 +102,7 @@ def test_bundled_matrix_codifies_roles_and_seed_economy():
     assert 'only their own invites' in sponsor and 'latest opt-in/out dates' in sponsor
     assert 'First sponsor keeps credit' in sponsor and 'grants no consent' in sponsor
     assert 'In registered Ledger channels only' in root.find('channels').text
-    assert 'reject stale ambient jobs before inference' in root.find('channels').text
+    assert 'Reject stale/disabled ambient jobs before inference/delivery' in root.find('channels').text
     channels = root.find('channels').text
     assert 'Qwen gets only count/timeframe' in channels
     assert 'Python rejects altered facts/identifier terms' in channels
@@ -151,10 +154,14 @@ def test_bundled_matrix_codifies_roles_and_seed_economy():
     assert 'if deleted,post a replacement & save its timestamp' in root.find('community').text
     assert 'skip current fingerprints & settled history writes' in root.find('community').text
     assert 'immutable version-specific IDs' in root.find('community').text
+    rank_rows = [[cell.strip() for cell in line.strip('|').split('|')]
+                 for line in root.find('progression').text.splitlines() if '|' in line]
+    xp_rows = [[cell.strip() for cell in line.strip('|').split('|')]
+               for line in root.find('economy').text.splitlines() if '|' in line]
     for i, (name, _, floor, _) in enumerate(RANKS, 1):
-        assert f'| {i} | {name} | {floor if floor is not None else "Inactive"} |' in root.find('progression').text
+        assert [str(i), name, str(floor if floor is not None else 'Inactive')] in [row[:3] for row in rank_rows]
     for rate in XP.values():
-        assert f'| {rate} |' in root.find('economy').text
+        assert any(len(row) == 2 and row[1] == str(rate) for row in xp_rows)
     # Catch new literal authorization roles in the application, not only hand-maintained IDs.
     found = set()
     for path in (Path(__file__).parents[1] / 'ledger').glob('*.py'):

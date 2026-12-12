@@ -59,6 +59,14 @@ def outbox_filters(queue):
             + ANOMALY_KINDS + suggestions.KINDS + scheduled_invitations.KINDS}
 
 
+def home_should_yield(store):
+    """Yield only to the delivery lane guaranteed to run alongside Home."""
+    return store.exists("ledger_outbox", {
+        "kind": {"$nin": outbox_filters("outbox")["exclude"]},
+        "status": "pending", "available_at": {"$lte": now()},
+    })
+
+
 def database_ledger():
     # Legacy MONGO_URI is a compatibility fallback only. Never use one new
     # credential for the other connection when its counterpart is missing.
@@ -155,7 +163,9 @@ def main():
     parser = argparse.ArgumentParser(description="The Ledger")
     parser.add_argument("action", choices=["init", "bootstrap", "serve", "worker", "reconcile", "dry-run",
                                            "suggestions-dry-run", "suggestions-backfill", "invitations-dry-run", "prompt-matrix",
-                                           "prepare-reads", "slack-check"])
+                                           "prepare-reads", "slack-check", "knowledge-import", "knowledge-remove", "knowledge-list"])
+    parser.add_argument("--export", help="Native Slack export ZIP for knowledge-import")
+    parser.add_argument("--thread-id", help="Workspace:channel:thread timestamp for knowledge-remove")
     parser.add_argument("--socket", action="store_true", help="For slack-check: open a temporary Socket Mode connection; stop normal ingress first")
     parser.add_argument("--member", help="Rails member ID for suggestions-dry-run")
     parser.add_argument("--run-id", help="Identifier for suggestions-backfill. Reuse it to resume the same run.")
@@ -166,6 +176,33 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     if args.run_id is not None and args.action != "suggestions-backfill":
         parser.error("--run-id is only valid for suggestions-backfill")
+    if args.action in ("knowledge-import", "knowledge-remove", "knowledge-list"):
+        from .slack_knowledge_import import COLLECTION, KnowledgeImporter, QwenDistiller
+        from .knowledge_index import KnowledgeIndex
+        ledger = database_ledger()
+        ledger.store.ready()
+        ledger.sources.ready()
+        if args.action == "knowledge-list":
+            records = ledger.store.select(COLLECTION, {"status": {"$in": ["quarantine", "pending", "removed"]}},
+                                          projection={"_id": 1, "status": 1, "reason": 1, "updated_at": 1}, limit=1000)
+            print(json.dumps(records, default=str))
+            return
+        index = KnowledgeIndex.from_env(ledger.store, ledger.sources)
+        api = ChatAPI(os.environ.get("LEDGER_LLM_BASE_URL", "http://localhost:8000/v1"),
+                      os.environ.get("LEDGER_LLM_MODEL", DEFAULT_MODEL), os.environ.get("LEDGER_LLM_API_KEY", ""), deadline=90)
+        importer = KnowledgeImporter(ledger.store, QwenDistiller(api, context_limit=int(os.environ.get("VLLM_MAX_MODEL_LEN", "16384"))), index)
+        if args.action == "knowledge-remove":
+            if not args.thread_id:
+                parser.error("knowledge-remove requires --thread-id")
+            print(json.dumps({"removed": importer.remove(args.thread_id)}))
+            return
+        if not args.export:
+            parser.error("knowledge-import requires --export")
+        result = importer.import_zip(args.export, os.environ.get("SLACK_TEAM_ID", ""))
+        print(json.dumps(result))
+        if result["error"] or result["busy"]:
+            raise SystemExit(1)
+        return
     if args.action == "suggestions-backfill":
         if args.member is not None:
             parser.error("suggestions-backfill operates on all paid-up members and does not accept --member")
@@ -311,8 +348,7 @@ def main():
                         ledger.store.atomic(lambda s: enqueue(s, "ledger_inbox",
                             f"home-reconcile:daily:{int(time.time() // 86400)}", "home_reconcile", {"source": "daily"}))
                         last_home_scan = time.monotonic()
-                    if queue == "homes" and ledger.store.exists("ledger_outbox", {
-                            "kind": {"$nin": HOME_KINDS}, "status": "pending", "available_at": {"$lte": now()}}):
+                    if queue == "homes" and home_should_yield(ledger.store):
                         stop.wait(0.25)
                         continue
                     worked = worker.step("ledger_inbox", exclude=["engagement"]) if queue == "inbox" else worker.step("ledger_inbox", kinds=["engagement"]) if queue == "engagement" else worker.step(

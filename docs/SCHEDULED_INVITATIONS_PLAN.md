@@ -21,7 +21,7 @@ triggers. All three share a lifetime limit.
    `invitation-history-v1` record exists in `ledger_catalog`. Some older
    opt-outs by people who never joined left no record. Every available
    exclusion is honored, but those missing requests cannot be reconstructed.
-4. If using a Google Doc, apply the complete [version 56 policy](PROMPT_MATRIX.md)
+4. If using a Google Doc, apply the complete [current policy](PROMPT_MATRIX.md)
    there and run `/ledger-admin reload-prompts`. Restart all affected services
    with consistent settings.
 5. Run `ledger invitations-dry-run`. Check the aggregate exclusions, volunteer

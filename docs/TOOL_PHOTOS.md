@@ -68,8 +68,8 @@ Watch failed `tool_photo_*` inbox/outbox jobs along with review notifications.
 2. Set `LEDGER_TOOL_PHOTO_ORIGIN` to the HTTPS portal origin without
    a path. Register Ledge Chat, and set `LEDGER_QUEST_REVIEW_CHANNEL_ID`
    to a private, internal staff channel containing the Ledger bot.
-3. Update any Google Doc [matrix override](PROMPT_MATRIX.md) to version
-   55 and explicitly reload it. Verify the Slack manifest, inbox worker
+3. Update any Google Doc override to the [current matrix](PROMPT_MATRIX.md)
+   and explicitly reload it. Verify the Slack manifest, inbox worker
    and routine outbox worker, set `LEDGER_TOOL_PHOTO_QUESTS=true` and
    restart workers. Default false stops future scheduler ticks. Keep
    scheduling active until open quests reach cutoff.

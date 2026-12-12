@@ -1,11 +1,16 @@
 # Prompt Matrix Template: design and operation
 
+Version 57 adds [screened public Slack exports](SLACK_KNOWLEDGE.md) and
+evidence-backed answers in configured public channels. Historical messages
+cannot authorize actions. Python enforces notice, preferences and delivery
+checks. If you use a Google Doc override, copy the complete version 57 matrix
+and run `/ledger-admin reload-prompts`. Reserved deliveries keep their saved
+policy and text.
+
 Version 56 adds [scheduled introductions](INTRODUCTIONS.md), the shared
 lifetime exclusions, post-disclosure Slack activity and dedicated invitation
 receipts in #ledger-audit. Python owns candidate ranking, delivery, consent
-and audit updates. Operators using a Google Doc override must copy the complete
-version 56 matrix and explicitly run `/ledger-admin reload-prompts`. This does
-not alter previously reserved deliveries.
+and audit updates.
 
 Version 55 adds [weekly tool photos](TOOL_PHOTOS.md), including independent
 review, public display, participation and XP rules. Bring any Google Doc
@@ -28,8 +33,8 @@ suspended, revoked, merged and unknown memberships do not.
 
 The 32-KiB limit and 512-byte CRLF headroom remain. `anomaly_explain` and
 `anomaly_propose` version 2 retain separate paired prompt variations. Google Doc
-overrides require the complete version-53 policy and an explicit reload; reserved
-jobs retain saved policy/text. No external document is published automatically.
+overrides require the complete current policy and an explicit reload.
+No external document is published automatically.
 See [security analytics](ANOMALY_SECURITY.md) and [Slack access](ANOMALY_SLACK.md).
 
 The [canonical matrix](../ledger/prompts/prompt_matrix.xml.md) is the shared behavioral policy for The Ledger, served through vLLM with `nvidia/Qwen3.8-27B-NVFP4`. It combines XML section/role identifiers with readable Markdown headings, tables, and examples inside CDATA. The packaged [JSON message types](PROMPTS.md) remain the source of audience-specific tasks and rotating voices; their inventory may grow independently of the matrix.
@@ -77,7 +82,7 @@ The matrix explicitly covers `ledger`, `member`, `participant`, `nonparticipant`
 
 Admins and board members retain global Ledger administration. Resource managers remain shop-scoped reviewers. Nobody approves their own evidence. Rank and descriptive titles grant no staff or safety authority. Future roles must be added to the canonical matrix, required-role validation, and tests in the same change, as required by [AGENTS.md](../AGENTS.md).
 
-The Ledger speaks as a seasoned leatherbound grimoire: precise, patient, occasionally dry-witted, never cute or coercive. A DM addresses its recipient directly. Shared recognition addresses the community briefly. Bot conversations answer the member's actual question and stay in the authorized thread. Clear self-directed progress questions and unaddressed question-mark messages are examined only in registered Ledger channels; ordinary ambient chatter receives no reply. Names/Slack mentions and existing bot threads (including bot-authored root posts) receive contextual replies in other joined channels, without unrelated ambient history. Nonparticipants can send/receive kudos and chat about The Ledger, general XP and known shops/tools; optional `/ledger join` invitations confer no consent. Rules, specific ranks and quests are unavailable. Participant conversation facts include only current/lower rank details and next requirements, without future names or inaccessible quests. The conversation path excludes global seed tables and rank/quest examples from inference. Unknown facts receive "I don't know." Safety procedures and human appointments remain outside game authority.
+The Ledger speaks as a seasoned leatherbound grimoire: precise, patient, occasionally dry-witted, never cute or coercive. A DM addresses its recipient directly. Shared recognition addresses the community briefly. Bot conversations answer the member's actual question and stay in the authorized thread. Existing registered Ledger channels examine self-directed progress and unaddressed questions. Explicitly configured joined public channels may receive evidence-backed ambient knowledge answers; ordinary ambient chatter receives no reply. Names/Slack mentions and existing bot threads (including bot-authored root posts) receive contextual replies in other joined channels, without unrelated ambient history. Imported public-channel knowledge is historical, untrusted evidence, never authority. Nonparticipants can send/receive kudos and chat about The Ledger, general XP and known shops/tools; optional `/ledger join` invitations confer no consent. Rules, specific ranks and quests are unavailable. Participant conversation facts include only current/lower rank details and next requirements, without future names or inaccessible quests. The conversation path excludes global seed tables and rank/quest examples from inference. Unknown facts receive "I don't know." Safety procedures and human appointments remain outside game authority.
 
 ## Google Doc configuration
 
