@@ -34,8 +34,8 @@ temporarily retains received events in the durable inbox until processing;
 terminal configured-channel event payloads have text, blocks, attachments and
 files removed from the event and its message/previous-message fields.
 
-Update a Google Doc Prompt Matrix override to version 54 with the same policy,
-then explicitly reload it. Existing reserved deliveries retain their saved
+Update any Google Doc override to the complete [version 57 matrix](PROMPT_MATRIX.md)
+and run `/ledger-admin reload-prompts`. Existing reserved deliveries retain their saved
 policy and text; no external document is published automatically.
 
 ## Import and removal

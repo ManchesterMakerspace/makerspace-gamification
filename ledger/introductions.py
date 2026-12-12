@@ -10,8 +10,10 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from slack_sdk.errors import SlackApiError
 
 from .domain import Denied, Ledger
+from . import invitation_audit, invitation_history as history
+from .slack_client import PostCancelled, check_before_post
 from .messages import button, section
-from .sources import object_id, sid
+from .sources import facilities_shop_id, object_id, sid
 from .storage import enqueue, now
 
 log = logging.getLogger(__name__)
@@ -21,6 +23,12 @@ WINDOW = timedelta(days=14)
 PAGE_SIZE = 100
 TERMINAL = {"joined", "declined", "expired", "suppressed"}
 QUESTION = "Hi! Do you enjoy role-playing games?"
+INVITATION = (
+    "*Would you like to join The Ledger?*\n\n"
+    "The Ledger is an optional Slack feature where you earn experience and ranks by learning new skills, "
+    "helping other members and volunteering.\n\n"
+    "You can review how it works before deciding. There’s no obligation to participate, "
+    "and we won’t send another automatic invitation.")
 CLARIFICATION = (
     "I mean games where you develop a character and build skills over time. "
     "The Ledger brings that idea to learning and helping at the makerspace. "
@@ -38,6 +46,14 @@ def enabled():
     return os.environ.get("LEDGER_AUTO_INTRODUCTIONS_ENABLED", "false").lower() in ("true", "1", "yes")
 
 
+def scheduled_enabled():
+    return os.environ.get("LEDGER_SCHEDULED_INVITATIONS_ENABLED", "false").lower() in ("true", "1", "yes")
+
+
+def _enabled(row):
+    return scheduled_enabled() if row.get("trigger") == "scheduled" else enabled()
+
+
 def key(member_id):
     return "automatic-introduction:" + str(member_id)
 
@@ -52,6 +68,9 @@ def _new(member_id):
 
 
 def _save(store, row):
+    if row["status"] in ("joined", "declined"):
+        result = "accepted" if row["status"] == "joined" else "declined"
+        invitation_audit.outcome(store, COLLECTION, row, result)
     row["revision"] = row.get("revision", 0) + 1
     store.put(COLLECTION, row)
 
@@ -86,20 +105,29 @@ def _close(store, row, status):
     _maintenance(store, row)
 
 
+def withdraw(store, member_id):
+    row = record(store, member_id)
+    if row and row.get("reserved_at") and row["status"] not in TERMINAL:
+        _close(store, row, "declined")
+
+
 def eligible(ledger, member_id, slack_id=None):
     member = ledger.sources.member(member_id)
     uid = ledger.sources.slack_id(member_id)
     identity = ledger.store.get("ledger_catalog", f"identity:{member_id}") or {}
     from .ineligible import is_ineligible_slack_id
-    return bool(member and member.get("status") == "activeMember" and uid
+    return bool(member and member.get("status") == "activeMember" and member.get("role") == "member"
+                and isinstance(member.get("expirationTime"), (int, float))
+                and member["expirationTime"] > now().timestamp() * 1000 and uid
+                and ledger.preference_profile(member_id).get("preferences", {}).get("observation", True)
                 and (slack_id is None or uid == slack_id) and not is_ineligible_slack_id(uid)
                 and not ledger.participant(member_id) and not identity.get("bot")
                 and not identity.get("deactivated") and uid != "USLACKBOT")
 
 
-def _running(ledger):
+def _running(ledger, row):
     control = ledger.store.get("ledger_catalog", CONTROL) or {}
-    return (enabled() and control.get("phase") == "active"
+    return (_enabled(row) and (row.get("trigger") == "scheduled" or control.get("phase") == "active")
             and not (ledger.store.get("ledger_catalog", "control") or {}).get("paused"))
 
 
@@ -117,17 +145,18 @@ def _facilities(sources):
         if len(rows) != 1:
             raise ValueError("LEDGER_FACILITIES_SHOP_ID does not identify a source shop")
         return sid(rows[0]["_id"])
-    matches, cursor = [], None
+    shops, cursor = [], None
     while True:
         query = {"_id": {"$gt": cursor}} if cursor else {}
         page = sources.bounded("shops", query, ["name"], PAGE_SIZE)
-        matches.extend(sid(s["_id"]) for s in page if str(s.get("name", "")).strip().casefold() == "facilities")
+        shops.extend(page)
         if len(page) < PAGE_SIZE:
             break
         cursor = page[-1]["_id"]
-    if len(matches) != 1:
+    facilities = facilities_shop_id(shops)
+    if facilities is None:
         raise ValueError("Automatic introductions require one unambiguous Facilities shop")
-    return matches[0]
+    return facilities
 
 
 def schedule_scan(ledger, trigger):
@@ -230,20 +259,22 @@ def observe(ledger, member_id, *, baseline=False):
                 return True
             row.update(observed_status=(member or {}).get("status"), observed_at=now(),
                        ever_nonfacilities=bool(row.get("ever_nonfacilities") or outside or unknown))
-            identity_key = "introduction-identity:" + str(uid)
-            if qualifies and not s.get("ledger_participants", member_id) and not s.get(COLLECTION, identity_key):
-                # Preserve suppression when a source merge replaces the member ID.
-                s.put(COLLECTION, {"_id": identity_key, "kind": "automatic_introduction_identity",
-                                   "member_id": member_id, "slack_id": uid, "reserved_at": now()})
-                row.update(status="queued", reserved_at=now(), slack_id=uid,
-                           trigger="first_checkout" if first else "renewal")
+            if qualifies and not history.exclusion(s, member_id, uid):
+                reserve_identity(s, row, uid, "first_checkout" if first else "renewal")
                 _queue_message(s, row, "question")
-                _maintenance(s, row, 900)
             _save(s, row)
             return True
         if ledger.store.atomic(commit):
             return
     raise RuntimeError("Introduction observation changed concurrently; retry with fresh source reads")
+
+
+def reserve_identity(store, row, uid, trigger):
+    history.record(store, row["member_id"], uid, touch=True)
+    store.put(COLLECTION, {"_id": "introduction-identity:" + uid, "kind": "automatic_introduction_identity",
+                           "member_id": row["member_id"], "slack_id": uid, "reserved_at": now()})
+    row.update(status="queued", reserved_at=now(), slack_id=uid, trigger=trigger)
+    _maintenance(store, row, 900)
 
 
 def _queue_message(store, row, slot):
@@ -262,9 +293,15 @@ def _allowed_slot(row, slot):
             or slot == "explanation" and row["status"] in ("explaining", "consent"))
 
 
+def _text(row, slot):
+    return row["messages"][slot].get("text", TEXT[slot])
+
+
 def _blocks(row, slot):
     affirmative = ("Explore The Ledger and opt in", "intro_open") if slot == "explanation" else ("Yes, tell me more", "intro_yes")
-    return [section(TEXT[slot]), {"type": "actions", "elements": [
+    if row.get("trigger") == "scheduled" and slot == "question":
+        affirmative = ("Review and opt in", "intro_yes")
+    return [section(_text(row, slot)), {"type": "actions", "elements": [
         button(*affirmative, row["_id"]), button("No thanks", "intro_no", row["_id"])]}]
 
 
@@ -290,6 +327,12 @@ def receipt(ledger, member_id, slot, channel, ts):
             # Never erase or adopt an unrelated message.
             return
         message.update(state="sent", ts=ts, delivered_at=message.get("delivered_at", delivered))
+        if slot == "question":
+            invitation_audit.receipt(s, COLLECTION, row, member_id, row["slack_id"], channel, ts)
+            history.record(s, member_id, row["slack_id"], block="introduced")
+            if row.get("scheduled_job"):
+                from .scheduled_invitations import outcome
+                outcome(s, row["scheduled_job"], "sent")
         if slot == "question" and row["status"] == "queued":
             row.update(status="question", deadline=delivered + WINDOW)
             _maintenance(s, row, WINDOW.total_seconds())
@@ -306,10 +349,10 @@ def send(worker, job):
     message = (row or {}).get("messages", {}).get(slot)
     if not message or message["state"] != "ready" or not _allowed_slot(row, slot):
         return
-    if not enabled() or not eligible(ledger, member_id, row["slack_id"]):
+    if not _enabled(row) or not eligible(ledger, member_id, row["slack_id"]):
         ledger.store.atomic(lambda s: _close(s, record(s, member_id), "suppressed"))
         return
-    if not _running(ledger):
+    if not _running(ledger, row):
         from .review_notifications import ReviewDeliveryBusy
         raise ReviewDeliveryBusy()
     if worker.valid_identity(member_id) != row["slack_id"]:
@@ -327,9 +370,13 @@ def send(worker, job):
         if _expired(current):
             _close(s, current, "expired")
             return
-        if not _running(Ledger(s, ledger.sources)) or not eligible(Ledger(s, ledger.sources), member_id, current["slack_id"]):
+        live_ledger = Ledger(s, ledger.sources)
+        if (not _running(live_ledger, current) or not eligible(live_ledger, member_id, current["slack_id"])
+                or (slot == "question" and history.exclusion(s, member_id, current["slack_id"], own=True))):
             _close(s, current, "suppressed")
             return
+        if slot == "question":
+            history.record(s, member_id, current["slack_id"], touch=True)
         item.update(state="posting", channel=dm, attempted_at=now())
         _save(s, current)
         _maintenance(s, current, 900)
@@ -337,11 +384,25 @@ def send(worker, job):
     row = ledger.store.atomic(reserve)
     if not row:
         return
+    post(worker, row, slot)
+
+
+def rejected(exc):
+    return isinstance(exc, SlackApiError) and exc.response.get("error") in {
+        "ratelimited", "invalid_auth", "not_authed", "token_revoked", "account_inactive", "missing_scope",
+        "invalid_blocks", "invalid_arguments", "channel_not_found", "not_in_channel", "no_permission"}
+
+
+def post(worker, row, slot, *, preflight=None):
+    ledger, member_id, dm = worker.ledger, row["member_id"], row["messages"][slot]["channel"]
+    dispatching = False
     # The posting marker is permanent until there is evidence of rejection or a receipt.
     # A crash/timeout after this point must never result in an automatic second post.
     try:
         current = record(ledger.store, member_id)
         if current["status"] in TERMINAL:
+            if preflight:
+                raise PostCancelled()
             def aborted(s):
                 latest = record(s, member_id)
                 if not latest["messages"][slot].get("ts"):
@@ -349,26 +410,36 @@ def send(worker, job):
                     _save(s, latest)
             ledger.store.atomic(aborted)
             return
-        response = worker.slack.chat_postMessage(channel=dm, text=TEXT[slot], blocks=_blocks(row, slot),
-            client_msg_id=row["messages"][slot]["client_msg_id"], unfurl_links=False, unfurl_media=False,
-            metadata={"event_type": "ledger_introduction", "event_payload": {"member_id": member_id, "slot": slot}})
-        if not isinstance(response.get("ts"), str):
+        with check_before_post(preflight):
+            if preflight and not preflight():
+                raise PostCancelled()
+            dispatching = True
+            response = worker.slack.chat_postMessage(channel=dm, text=_text(row, slot), blocks=_blocks(row, slot),
+                client_msg_id=row["messages"][slot]["client_msg_id"], unfurl_links=False, unfurl_media=False,
+                metadata={"event_type": "ledger_introduction", "event_payload": {"member_id": member_id, "slot": slot}})
+        if not isinstance(response.get("ts"), str) or not response["ts"]:
             raise RuntimeError("Introduction delivery has no confirmed timestamp")
         receipt(ledger, member_id, slot, dm, response["ts"])
     except Exception as exc:
         # Only an explicit Slack rejection proves that no message was accepted.
-        rejected = isinstance(exc, SlackApiError) and exc.response.get("error") in {
-            "ratelimited", "invalid_auth", "not_authed", "token_revoked", "account_inactive", "missing_scope",
-            "invalid_blocks", "invalid_arguments", "channel_not_found", "not_in_channel", "no_permission"}
+        unsent = not dispatching or rejected(exc) or isinstance(exc, PostCancelled)
         def failed(s):
             latest = record(s, member_id)
             item = latest["messages"][slot]
-            if not item.get("ts"):
-                item["state"] = "ready" if rejected else "unknown"
+            if not item.get("ts") and item["client_msg_id"] == row["messages"][slot]["client_msg_id"]:
+                if slot == "question" and latest.get("scheduled_job"):
+                    from .scheduled_invitations import failed_post
+                    if failed_post(s, latest, unsent, isinstance(exc, PostCancelled)):
+                        return
+                if slot == "question" and not unsent:
+                    history.record(s, member_id, latest["slack_id"], block="introduced")
+                item["state"] = "ready" if unsent else "unknown"
                 _save(s, latest)
                 _maintenance(s, latest, 900)
         ledger.store.atomic(failed)
-        if rejected:
+        if isinstance(exc, PostCancelled):
+            return
+        if unsent:
             raise
         log.warning("Introduction delivery uncertain member=%s slot=%s", member_id, slot)
 
@@ -392,7 +463,7 @@ def classify(text):
     return None
 
 
-def respond(ledger, member_id, slack_id, introduction, answer):
+def respond(ledger, member_id, slack_id, introduction, answer, *, button_click=False):
     def change(s):
         row = record(s, member_id)
         if not row or row["_id"] != introduction or row.get("slack_id") != slack_id or row["status"] in TERMINAL:
@@ -406,12 +477,13 @@ def respond(ledger, member_id, slack_id, introduction, answer):
             _close(s, row, "declined")
             return row
         current = Ledger(s, ledger.sources)
-        if not _running(current) or not eligible(current, member_id, slack_id):
+        if not _running(current, row) or not eligible(current, member_id, slack_id):
             return None
         if answer == "yes":
             if row["status"] == "question":
                 row["status"] = "explaining"
-                _queue_message(s, row, "explanation")
+                if not (button_click and row.get("trigger") == "scheduled"):
+                    _queue_message(s, row, "explanation")
         elif answer == "unclear" and row["status"] == "question" and not row.get("clarified"):
             row["clarified"] = True
             _queue_message(s, row, "clarification")
@@ -426,12 +498,13 @@ def action(ui, body, client, actor):
     row = record(ui.ledger.store, actor)
     channel = (body.get("channel") or {}).get("id")
     ts = (body.get("message") or {}).get("ts")
-    if not row or not any(m.get("channel") == channel and m.get("ts") == ts for m in row["messages"].values()):
+    if not row or not channel or not ts or not any(
+            m.get("channel") == channel and m.get("ts") == ts for m in row["messages"].values()):
         return
     answer = "no" if item["action_id"] == "intro_no" else "yes"
     if answer == "yes":
         ui.confirm_human(actor, client)
-    result = respond(ui.ledger, actor, uid, item.get("value"), answer)
+    result = respond(ui.ledger, actor, uid, item.get("value"), answer, button_click=True)
     if not result or answer == "no":
         return
     from .views import consent
@@ -451,7 +524,7 @@ def validate_consent(ledger, member_id, introduction):
             and ledger.sources.slack_id(member_id) == row.get("slack_id")):
         return
     if (not row or row["_id"] != introduction or row["status"] not in ("explaining", "consent")
-            or _expired(row) or not _running(ledger) or not eligible(ledger, member_id, row.get("slack_id"))):
+            or _expired(row) or not _running(ledger, row) or not eligible(ledger, member_id, row.get("slack_id"))):
         raise Denied("This introduction is no longer available. Use /ledger join or a member invitation.")
 
 
@@ -501,7 +574,7 @@ def _cleanup(worker, member_id):
         try:
             if row["status"] == "joined":
                 worker.slack.chat_update(channel=message["channel"], ts=message["ts"],
-                                         text=TEXT[slot], blocks=[section(TEXT[slot])])
+                                         text=_text(row, slot), blocks=[section(_text(row, slot))])
             else:
                 worker.slack.chat_delete(channel=message["channel"], ts=message["ts"])
         except SlackApiError as exc:
@@ -524,13 +597,13 @@ def maintain(worker, member_id):
         worker.store.atomic(expire)
         _cleanup(worker, member_id)
         row = record(worker.store, member_id)
-        if not row:
+        if not row or not row.get("reserved_at"):
             return
         recover(worker, row)
         worker.store.atomic(expire)
         row = record(worker.store, member_id)
-        if row["status"] not in TERMINAL:
-            if (not enabled() or not eligible(worker.ledger, member_id, row["slack_id"])
+        if row.get("reserved_at") and row["status"] not in TERMINAL:
+            if (not _enabled(row) or not eligible(worker.ledger, member_id, row["slack_id"])
                     or worker.valid_identity(member_id) != row["slack_id"]):
                 worker.store.atomic(lambda s: _close(s, record(s, member_id), "suppressed"))
         _cleanup(worker, member_id)
@@ -545,8 +618,6 @@ def maintain(worker, member_id):
 def event(worker, event):
     """Consume only introduction messages; never pass their replies to inference."""
     if event.get("type") != "message" or event.get("subtype"):
-        return False
-    if not enabled() and not worker.store.get("ledger_catalog", CONTROL):
         return False
     channel = event.get("channel", "")
     if not channel.startswith("D"):
@@ -601,7 +672,15 @@ def diagnostics(store):
     """Constant-sized operational counts; no member identities or message bodies."""
     kind = {"kind": "automatic_introduction"}
     rows = store.aggregate(COLLECTION, [{"$match": kind}, {"$group": {"_id": "$status", "count": {"$sum": 1}}}], max_time_ms=2000)
+    slots = store.aggregate("ledger_outbox", [{"$match": {"kind": "invitation_slot"}},
+        {"$group": {"_id": "$outcome", "count": {"$sum": 1}}}], max_time_ms=2000)
+    scheduled = store.aggregate(COLLECTION, [{"$match": {**kind, "trigger": "scheduled"}},
+        {"$group": {"_id": "$status", "count": {"$sum": 1}}}], max_time_ms=2000)
     return {"states": {r["_id"]: r["count"] for r in rows},
+        "scheduled_slots": {r["_id"] or "pending": r["count"] for r in slots},
+        "scheduled_responses": {r["_id"]: r["count"] for r in scheduled},
+        "unconfirmed_disclosures": store.count("ledger_catalog",
+            {"kind": "invitation_notice", "state": {"$in": ["posting", "unknown"]}}, max_time_ms=2000),
         "uncertain_deliveries": store.count(COLLECTION, {**kind, "$or": [
             {f"messages.{slot}.state": {"$in": ["posting", "unknown"]}} for slot in TEXT]}, max_time_ms=2000),
         "cleanup_pending": store.count(COLLECTION, {**kind, "status": {"$in": list(TERMINAL)}, "$or": [

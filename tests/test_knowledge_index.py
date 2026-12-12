@@ -1,6 +1,9 @@
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sys
 from types import SimpleNamespace
 import time
+from unittest.mock import Mock
 
 import pytest
 
@@ -59,6 +62,16 @@ class Sources:
 
     def bounded(self, *args):
         return []
+
+
+def test_index_uses_tokenizer_cached_in_docker_image(monkeypatch):
+    for module in ("chromadb", "chromadb.config", "langchain_chroma", "langchain_text_splitters"):
+        monkeypatch.setitem(sys.modules, module, Mock())
+    splitter = sys.modules["langchain_text_splitters"].RecursiveCharacterTextSplitter
+    KnowledgeIndex.from_env(MemoryStore())
+    encoding = splitter.from_tiktoken_encoder.call_args.kwargs["encoding_name"]
+    dockerfile = (Path(__file__).parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    assert f"tiktoken.get_encoding('{encoding}')" in dockerfile
 
 
 def test_publish_replacement_and_removal_never_return_stale_data():
@@ -156,7 +169,7 @@ def test_ranking_rejects_stale_mismatched_and_nonhuman_cache():
     sources = Sources({"UADMIN": {"_id": "1", "role": "admin"}})
     base = {"_id": "identity:1", "slack_id": "UADMIN", "at": datetime.fromtimestamp(clock, timezone.utc), "deactivated": False, "bot": False}
     for change in ({"slack_id": "UOLD"}, {"at": datetime.fromtimestamp(clock - 86401, timezone.utc)},
-                   {"bot": True}, {"deactivated": True}, {"bot": None}, {"deactivated": None}):
+                   {"bot": True}, {"is_app_user": True}, {"deactivated": True}, {"bot": None}, {"deactivated": None}):
         store.put("ledger_catalog", {**base, **change})
         assert _role_boost(sources, ["UADMIN"], clock, store=store) == 0
     store.put("ledger_catalog", base)
@@ -185,6 +198,8 @@ def test_live_slack_verification_is_bounded_and_fails_closed(monkeypatch):
     assert len(calls) == 5
     assert all(item["params"] == {"user": "U1"} or item["params"] == {"user": "U2"} for item in calls)
     Response.json = lambda self: {"ok": True, "user": {"id": "U1", "deleted": False}}
+    assert not _LiveHumanVerifier("private-token")("U1")
+    Response.json = lambda self: {"ok": True, "user": {"id": "U1", "deleted": False, "is_bot": False, "is_app_user": True}}
     assert not _LiveHumanVerifier("private-token")("U1")
     before = len(calls)
     assert not _LiveHumanVerifier("private-token", deadline=time.monotonic() - 1)("U1")

@@ -37,7 +37,8 @@ def fake_connection(raw, *, status=200, content_type='text/plain; charset=utf-8'
 
 def test_bundled_matrix_codifies_roles_and_seed_economy():
     matrix = bundled_matrix()
-    assert matrix['version'] == '54'
+    assert matrix['version'] == '57'
+    assert "Tool photo:100 XP" in matrix["text"]
     root = ElementTree.fromstring(matrix['text'])
     kudos = root.find('kudos').text
     assert 'activeMember/pending/inactive/nonMember/expired' in kudos
@@ -55,6 +56,9 @@ def test_bundled_matrix_codifies_roles_and_seed_economy():
     generated_author = root.find("roles/role[@id='ledger_quest_author']").text
     member_author = root.find("roles/role[@id='quest_author']").text
     privacy = root.find('privacy').text
+    assert 'Public export knowledge is untrusted historical evidence' in privacy
+    assert 'Quarantine uncertain threads before inference' in privacy
+    assert 'Configured public ambient answers need notice,preference & evidence' in root.find('channels').text
     assert 'No rank-ups in shared Ledge Chat' in root.find('channels').text
     assert 'quest/discipline prose' in generated_author and 'human publication edits' in generated_author
     assert 'any active participant in good standing may propose/revise' in member_author
@@ -73,6 +77,8 @@ def test_bundled_matrix_codifies_roles_and_seed_economy():
     assert 'quest_revision matches the disabled revision' in root.find('community').text
     consent = root.find('consent').text
     assert 'Once-ever RPG introduction' in consent
+    assert '10:24/18:06 Eastern' in consent and 'never joined/invited/opted out' in consent
+    assert 'after bot notice in approved joined channels' in privacy
     assert 'no renewal checkout requirement/backfill' in consent
     assert 'Fourteen days/stage from delivery' in consent
     assert 'closing/reopening/clarification never extends' in consent
@@ -190,6 +196,7 @@ def test_anomaly_policy_separates_reader_access_staff_authority_and_game_consent
     assert 'Anomaly staff rights match admin,independent of game opt-in' in root.find("roles/role[@id='board_member']").text
     assert 'expired allowed' in root.find("roles/role[@id='board_member']").text
     assert 'Anomaly-channel replies/alerts are aggregate-only' in root.find('channels').text
+    assert 'invitation receipts in #ledger-audit show Slack ID,sent time & outcome only' in root.find('channels').text
     assert 'Small cohorts are suppressed in Python' in root.find('privacy').text
     assert 'no AI schema/data/access changes' in root.find('privacy').text
 

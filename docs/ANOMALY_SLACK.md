@@ -5,6 +5,15 @@ an exact Slack channel ID is also accepted. Invite The Ledger bot manually.
 The service does not create, join, or enroll people into this channel. It must be
 active, accessible to the bot, and not externally shared.
 
+## Invitation receipts in the same channel
+
+The normal Ledger delivery worker also uses this channel for
+[dedicated invitation receipts](INTRODUCTIONS.md#invitation-audit). Every
+channel reader can see the invited Slack ID, send time and outcome. Restrict
+membership accordingly. This operates even when anomaly analytics or its
+alerts are disabled. These fixed bot posts do not change analytics access,
+cohort suppression or staff-only DM rules.
+
 ## Access
 
 Active human members of the configured channel may ask aggregate data and trend

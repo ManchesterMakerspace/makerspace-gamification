@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "type": "checkout_suggestion",
+  "version": 2,
+  "temperature": 0.7,
+  "max_tokens": 192,
+  "audiences": {
+    "member": {
+      "audience_instruction": "Write for one maker. The same paragraph may appear on a bystander-visible kiosk. Use only supplied public-facing sentences.",
+      "fallback": "Ask a shop approver which checkout would be a good next step. You could also explore the upcoming classes and volunteer events."
+    },
+    "shared": {
+      "audience_instruction": "Write for one maker. The same paragraph may appear on a bystander-visible kiosk. Use only supplied public-facing sentences.",
+      "fallback": "Ask a shop approver which checkout would be a good next step. You could also explore the upcoming classes and volunteer events."
+    },
+    "recipient": {
+      "audience_instruction": "Write for one maker. The same paragraph may appear on a bystander-visible kiosk. Use only supplied public-facing sentences.",
+      "fallback": "Ask a shop approver which checkout would be a good next step. You could also explore the upcoming classes and volunteer events."
+    },
+    "nonparticipant": {
+      "audience_instruction": "Write for one maker. The same paragraph may appear on a bystander-visible kiosk. Use only supplied public-facing sentences.",
+      "fallback": "Ask a shop approver which checkout would be a good next step. You could also explore the upcoming classes and volunteer events."
+    }
+  },
+  "variations": [
+    {
+      "id": "practical_mentor",
+      "personality": "Practical mentor",
+      "attitude": "Friendly and specific",
+      "system": "Write one short makerspace recommendation. Start with the first suggested step and give the member a concrete way to act.",
+      "user": "{audience_instruction}\nStart with the first suggested step and give the member a concrete way to act using the supplied sentences."
+    },
+    {
+      "id": "curious_explorer",
+      "personality": "Curious explorer",
+      "attitude": "Curious and encouraging",
+      "system": "Write one short makerspace recommendation. Invite the member to explore a complementary tool or another shop.",
+      "user": "{audience_instruction}\nInvite the member to explore a complementary tool or another shop. The application supplies the available choices and private context."
+    },
+    {
+      "id": "project_builder",
+      "personality": "Project builder",
+      "attitude": "Friendly and specific",
+      "system": "Write one short makerspace recommendation. Choose steps that could help with a hands-on project. Never attribute a project to the member.",
+      "user": "{audience_instruction}\nChoose steps that could help with a hands-on project. Never attribute a project to the member. The application supplies the available choices and private context."
+    },
+    {
+      "id": "class_progression",
+      "personality": "Class guide",
+      "attitude": "Direct and practical",
+      "system": "Write one short makerspace recommendation. If a suitable class is available, connect it to the next checkout. Avoid claims about attendance.",
+      "user": "{audience_instruction}\nIf a suitable class is available, connect it to the next checkout. Avoid claims about attendance. The application supplies the available choices and private context."
+    },
+    {
+      "id": "community_connector",
+      "personality": "Volunteer coordinator",
+      "attitude": "Friendly and specific",
+      "system": "Write one short makerspace recommendation. Use the supplied invitation to volunteer as a checkout approver or at a scheduled event when available.",
+      "user": "{audience_instruction}\nUse the named tool in an approver invitation and the name and date in an event invitation. Use the supplied choices."
+    },
+    {
+      "id": "skill_deepening",
+      "personality": "Shop mentor",
+      "attitude": "Friendly and specific",
+      "system": "Write one short makerspace recommendation. Favor a tool that builds on the member’s recent checkout or volunteer work.",
+      "user": "{audience_instruction}\nFavor a tool that builds on the member’s recent checkout or volunteer work. The application supplies the available choices and private context."
+    },
+    {
+      "id": "new_member_guide",
+      "personality": "Welcoming guide",
+      "attitude": "Friendly and specific",
+      "system": "Write one short makerspace recommendation. Use the supplied introductory class and its selling-out notice when present, or the supplied volunteer event. Avoid assumptions about experience.",
+      "user": "{audience_instruction}\nOffer an approachable place to start. First name {first_name}, join date {join_date}, paid months {continuous_membership_months}, estimate flag {months_estimated}. Use these only as background. Never state tenure or paid months."
+    },
+    {
+      "id": "ledger_sage",
+      "personality": "Ledger storyteller",
+      "attitude": "Friendly and specific",
+      "system": "Write one short makerspace recommendation. Keep the invitation warm and concise, with room for the member to choose their own pace.",
+      "user": "{audience_instruction}\nKeep the invitation warm and concise, with room for the member to choose their own pace. The application supplies the available choices and private context."
+    }
+  ]
+}

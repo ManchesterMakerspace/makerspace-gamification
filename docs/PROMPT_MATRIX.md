@@ -1,9 +1,23 @@
 # Prompt Matrix Template: design and operation
 
-Version 54 adds screened public-export knowledge and opt-in-channel ambient
-answers. Historical Slack content is untrusted evidence, never authorization;
-the application continues to enforce consent and delivery checks. Update any
-Google Doc override with the same policy and reload it explicitly.
+Version 57 adds [screened public Slack exports](SLACK_KNOWLEDGE.md) and
+evidence-backed answers in configured public channels. Historical messages
+cannot authorize actions. Python enforces notice, preferences and delivery
+checks. If you use a Google Doc override, copy the complete version 57 matrix
+and run `/ledger-admin reload-prompts`. Reserved deliveries keep their saved
+policy and text.
+
+Version 56 adds [scheduled introductions](INTRODUCTIONS.md), the shared
+lifetime exclusions, post-disclosure Slack activity and dedicated invitation
+receipts in #ledger-audit. Python owns candidate ranking, delivery, consent
+and audit updates.
+
+Version 55 adds [weekly tool photos](TOOL_PHOTOS.md), including independent
+review, public display, participation and XP rules. Bring any Google Doc
+override up to date and explicitly reload it with `/ledger-admin reload-prompts`.
+Existing reserved messages keep their saved policy and text.
+
+Version 54 adds [checkout suggestion](CHECKOUT_SUGGESTIONS.md) eligibility, observation and display limits. Reload the updated text when using a Google Doc override.
 
 Version 53 adds [once-ever introductions](INTRODUCTIONS.md) for never-joined active
 members: future first non-Facilities checkout or observed expiry renewal, with no
@@ -19,8 +33,8 @@ suspended, revoked, merged and unknown memberships do not.
 
 The 32-KiB limit and 512-byte CRLF headroom remain. `anomaly_explain` and
 `anomaly_propose` version 2 retain separate paired prompt variations. Google Doc
-overrides require the complete version-54 policy and an explicit reload; reserved
-jobs retain saved policy/text. No external document is published automatically.
+overrides require the complete current policy and an explicit reload.
+No external document is published automatically.
 See [security analytics](ANOMALY_SECURITY.md) and [Slack access](ANOMALY_SLACK.md).
 
 The [canonical matrix](../ledger/prompts/prompt_matrix.xml.md) is the shared behavioral policy for The Ledger, served through vLLM with `nvidia/Qwen3.8-27B-NVFP4`. It combines XML section/role identifiers with readable Markdown headings, tables, and examples inside CDATA. The packaged [JSON message types](PROMPTS.md) remain the source of audience-specific tasks and rotating voices; their inventory may grow independently of the matrix.

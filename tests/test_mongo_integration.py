@@ -13,6 +13,139 @@ from ledger.storage import connect
 
 
 @pytest.mark.mongo_integration
+@pytest.mark.skipif(not os.environ.get("LEDGER_TEST_MONGO_URI"), reason="Requires a disposable Mongo replica set")
+def test_scheduled_invitation_source_reads_and_audit_receipt(env, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from ledger import introductions, invitation_candidates, invitation_history, scheduled_invitations, storage
+    from ledger.sources import Sources
+    from ledger.worker import Worker
+
+    _, _, fixtures, composer, _, slack = env
+    monkeypatch.setenv("LEDGER_SCHEDULED_INVITATIONS_ENABLED", "true")
+    monkeypatch.setenv("LEDGER_INVITATION_NOTICE_CHANNEL_IDS", "")
+    monkeypatch.setenv("SLACK_CHANNEL_ANOMALY", "CAUDIT")
+    clock = [datetime(2026, 12, 12, 15, 19, tzinfo=timezone.utc)]
+    monkeypatch.setattr(introductions, "now", lambda: clock[0])
+    monkeypatch.setattr(storage, "now", lambda: clock[0])
+    name = "ledger_test_" + uuid4().hex
+    store = connect(os.environ["LEDGER_TEST_MONGO_URI"], name)
+    source = store.db.client[name + "_source"]
+    try:
+        store.ready()
+        store.indexes()
+        for n, months in enumerate((1, 30, 72), start=1):
+            source.members.insert_one({**fixtures.data["members"][n-1],
+                "expirationTime": int((clock[0] + timedelta(days=1)).timestamp() * 1000),
+                "continuous_paid_membership_months": months, "continuous_paid_membership_estimated": True})
+            source.slack_users.insert_one(fixtures.data["slack_users"][n-1])
+            source.volunteer_credits.insert_one({"member_id": oid(n), "credit_value": 1,
+                "created_at": clock[0], "status": "approved"})
+        ledger = Ledger(store, Sources(source))
+        ledger.seed()
+        store.put("ledger_inbox", {"_id": "withdrawn", "kind": "slack_event", "payload": {
+            "type": "message", "user": "U3", "channel": "DU3", "text": " Opt Out! "}})
+        invitation_history.reconcile(ledger)
+        worker = Worker(ledger, composer, slack, bot_id="UBOT")
+        assert invitation_candidates.dry_run(worker, clock[0])["eligible"] == 2
+        scheduled_invitations.schedule(ledger, clock[0])
+        assert worker.step("ledger_outbox", kinds=["invitation_prepare"])
+        clock[0] += timedelta(minutes=5)
+        slack.chat_postMessage.side_effect = lambda **kwargs: {"ts": str(clock[0].timestamp())}
+        assert worker.step("ledger_outbox", kinds=["invitation_slot"])
+        assert slack.chat_postMessage.call_args.kwargs["channel"] == "DU2"
+        slack.conversations_info.return_value = {"channel": {
+            "id": "CAUDIT", "is_member": True, "is_archived": False, "is_ext_shared": False}}
+        clock[0] += timedelta(seconds=5)
+        assert worker.step("ledger_outbox", kinds=["invitation_audit"])
+        member = str(oid(2))
+        introductions.respond(ledger, member, "U2", introductions.key(member), "no")
+        assert worker.step("ledger_outbox", kinds=["invitation_audit"])
+        saved = introductions.record(store, member)["invitation"]
+        assert saved["audit_outcome"] == "declined"
+        assert saved["audit_message_ts"] == slack.chat_update.call_args.kwargs["ts"]
+        assert saved["audit_message_ts"] != saved["dm_ts"]
+        assert slack.chat_postMessage.call_count == 2
+    finally:
+        store.db.client.drop_database(source.name)
+        store.db.client.drop_database(name)
+        store.db.client.close()
+
+
+@pytest.mark.mongo_integration
+@pytest.mark.skipif(not os.environ.get("LEDGER_TEST_MONGO_URI"), reason="Requires a disposable Mongo replica set")
+@pytest.mark.parametrize("competitor", ["checkout", "renewal", "sponsor", "kudos", "admin"])
+def test_scheduled_invitation_competing_writers(env, monkeypatch, competitor):
+    from datetime import datetime, timedelta, timezone
+    from threading import Barrier
+    from ledger import admin_access, introductions, invitation_history, scheduled_invitations, storage
+    from ledger.worker import Worker
+
+    _, _, src, composer, _, slack = env
+    monkeypatch.setenv("LEDGER_SCHEDULED_INVITATIONS_ENABLED", "true")
+    monkeypatch.setenv("LEDGER_AUTO_INTRODUCTIONS_ENABLED", "true")
+    clock = [datetime(2026, 12, 12, 15, 19, tzinfo=timezone.utc)]
+    monkeypatch.setattr(introductions, "now", lambda: clock[0])
+    monkeypatch.setattr(storage, "now", lambda: clock[0])
+    database = "ledger_test_" + uuid4().hex
+    store = connect(os.environ["LEDGER_TEST_MONGO_URI"], database)
+    member = str(oid(1))
+    try:
+        store.ready()
+        store.indexes()
+        ledger = Ledger(store, src)
+        ledger.seed()
+        for person in src.data["members"]:
+            person["expirationTime"] = int((clock[0] + timedelta(days=60)).timestamp() * 1000)
+        src.data["volunteer_credits"].append({"_id": oid(810), "member_id": oid(1),
+            "status": "approved", "created_at": clock[0], "credit_value": 1})
+        store.put("ledger_catalog", {"_id": introductions.CONTROL, "phase": "active", "generation": "race",
+            "activated_at": clock[0], "facilities_id": str(oid(299))})
+        invitation_history.reconcile(ledger)
+        worker = Worker(ledger, composer, slack, bot_id="UBOT")
+        slack.chat_postMessage.side_effect = lambda **kwargs: {"ts": str(clock[0].timestamp())}
+        actor = str(oid(10))
+        if competitor == "renewal":
+            src.data["members"][0]["status"] = "expired"
+            introductions.observe(ledger, member)
+            src.data["members"][0]["status"] = "activeMember"
+        elif competitor == "checkout":
+            src.data["tool_checkouts"].append({"_id": oid(501), "member_id": oid(1),
+                "tool_id": oid(311), "checked_out_at": clock[0]})
+        else:
+            ledger.join(actor)
+        scheduled_invitations.schedule(ledger, clock[0])
+        assert worker.step("ledger_outbox", kinds=["invitation_prepare"])
+        clock[0] += timedelta(minutes=5)
+        barrier = Barrier(3)
+        def compete(path):
+            barrier.wait(timeout=10)
+            if path == "slot":
+                return worker.step("ledger_outbox", kinds=["invitation_slot"])
+            if path in ("renewal", "checkout"):
+                return introductions.observe(ledger, member)
+            if path == "sponsor":
+                return ledger.sponsor(actor, member)
+            if path == "admin":
+                return admin_access.invite(ledger, actor, member, "", "", "test")
+            return ledger.kudos(actor, member, "Thanks", key="race", invite=True, expected_participation=False)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(compete, ("slot", "slot", competitor)))
+        worker.step("ledger_outbox", kinds=["intro_send"])
+        assert slack.chat_postMessage.call_count <= 1
+        if competitor in ("renewal", "checkout"):
+            assert slack.chat_postMessage.call_count == 1
+        else:
+            assert store.get("ledger_relationships", "outreach:member:" + member)["blocked"] in (
+                "introduced", "peer_invitation")
+        assert invitation_history.exclusion(store, member, "U1")
+        assert not ledger.participant(member)
+        assert not store.exists("ledger_outbox", {"kind": "invitation_slot", "last_error": {"$ne": None}})
+    finally:
+        store.db.client.drop_database(database)
+        store.db.client.close()
+
+
+@pytest.mark.mongo_integration
 @pytest.mark.skipif(not os.environ.get('LEDGER_TEST_MONGO_URI'), reason='Set LEDGER_TEST_MONGO_URI to a disposable Mongo replica set')
 def test_concurrent_introduction_reservation_delivery_and_consent(env, monkeypatch):
     from datetime import timedelta

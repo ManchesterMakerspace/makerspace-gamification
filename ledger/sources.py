@@ -1,6 +1,7 @@
 """Read-only projections over the Rails-owned Mongo collections."""
 from bson import ObjectId
 from pymongo import timeout
+import os
 import re
 import time
 from .storage import matches, now
@@ -30,6 +31,28 @@ FIELDS = {
 }
 
 
+# Separate from FIELDS: these projections are private to the suggestion worker.
+# Adding a read here must not expand general member queries or MQTT subscriptions.
+SUGGESTION_FIELDS = {
+    "members": "firstname startDate continuous_paid_membership_months continuous_paid_membership_estimated",
+    "tool_checkouts": "member_id tool_id checked_out_at expires_on revoked_at superseded_by_id renewed_from_id reinstated_from_id",
+    "shops": "name disabled out_of_service",
+    "tools": "name shop_id prerequisite_ids disabled open out_of_service",
+    "tool_checkout_requests": "tool_id tool_group_id",
+    "checkout_approvers": "shop_ids tool_ids",
+    "checkout_approver_requests": "tool_id",
+    "tool_groups": "included_tool_ids",
+    "volunteer_credits": "task_id status reversed reversal_of_id",
+    "volunteer_tasks": "title shop_id prerequisite_tool_ids",
+    "volunteer_events": "title shop_id prerequisite_tool_ids event_date",
+    "eventbrite_attendees": "organization_id event_id status",
+    "eventbrite_events": "organization_id eventbrite_id name starts_at ends_at status invalidated_at",
+}
+
+# Do not add tenure to general member projections, MQTT or chat.
+INVITATION_FIELDS = ["role", "status", "expirationTime", "continuous_paid_membership_months"]
+
+
 def object_id(value):
     if isinstance(value, str) and ObjectId.is_valid(value):
         return ObjectId(value)
@@ -40,12 +63,40 @@ def sid(value):
     return str(value) if value is not None else None
 
 
+def facilities_shop_id(shops):
+    """Use the configured shop ID, or a unique Facilities name in the source catalog."""
+    configured = os.environ.get("LEDGER_FACILITIES_SHOP_ID", "").strip()
+    if configured:
+        return next((sid(shop["_id"]) for shop in shops if shop["_id"] == object_id(configured)), None)
+    matches = [sid(shop["_id"]) for shop in shops if str(shop.get("name", "")).strip().casefold() == "facilities"]
+    return matches[0] if len(matches) == 1 else None
+
+
 class Sources:
     def __init__(self, database):
         self.db = database
 
     def ready(self):
         self.db.command("ping")
+
+    def photo_tools(self, tool_id=None):
+        # Never fetch the private Slack file references into Ledger.
+        query = {"_id": object_id(tool_id)} if tool_id else {}
+        pipeline = [{"$match": query}, {"$project": {
+            "name": 1, "shop_id": 1, "disabled": 1, "out_of_service": 1, "last_photo_added_at": 1,
+            "has_photo": {"$gt": [{"$size": {"$ifNull": ["$photos", []]}}, 0]}}}]
+        return self._aggregate("tools", pipeline, 5000)
+
+    def suggestion_page(self, name, query, after=None, limit=100):
+        fields = SUGGESTION_FIELDS[name].split()
+        selector = {"$and": [query, {"_id": {"$gt": after}}]} if after is not None else query
+        with timeout(3):
+            return list(self.db[name].find(selector, projection(fields)).sort("_id", 1).limit(limit).max_time_ms(3000))
+
+    def invitation_members(self, query, limit):
+        with timeout(3):
+            return list(self.db.members.find({**query, "merged_at": None}, projection(INVITATION_FIELDS))
+                        .sort("_id", 1).limit(limit).max_time_ms(3000))
 
     def rows(self, name, query=None):
         if name not in FIELDS:
@@ -267,8 +318,25 @@ class Sources:
 
 
 class MemorySources(Sources):
+    def invitation_members(self, query, limit):
+        rows = sorted(self.data["members"], key=lambda row: row["_id"])
+        return [{k: v for k, v in row.items() if k == "_id" or k in INVITATION_FIELDS}
+                for row in rows if matches(row, {**query, "merged_at": None})][:limit]
+
+    def photo_tools(self, tool_id=None):
+        return [{**{k: v for k, v in row.items() if k in
+                    ("_id", "name", "shop_id", "disabled", "out_of_service", "last_photo_added_at")},
+                 "has_photo": bool(row.get("photos"))}
+                for row in self.data.get("tools", []) if not tool_id or sid(row["_id"]) == tool_id]
+
     def __init__(self, data):
         self.data = data
+
+    def suggestion_page(self, name, query, after=None, limit=100):
+        fields = set(SUGGESTION_FIELDS[name].split()) | {"_id"}
+        rows = sorted(self.data.get(name, []), key=lambda r: r["_id"])
+        return [{k: v for k, v in row.items() if k in fields} for row in rows
+                if (after is None or row["_id"] > after) and matches(row, query)][:limit]
 
     def rows(self, name, query=None):
         if name not in FIELDS:

@@ -54,7 +54,7 @@ class SlackUI:
     def confirm_human(self, member_id, client):
         user = client.users_info(user=self.ledger.sources.slack_id(member_id))["user"]
         self.ledger.store.atomic(lambda s: s.put("ledger_catalog", {"_id": f"identity:{member_id}", "deactivated": bool(user.get("deleted")), "bot": bool(user.get("is_bot")), "at": now()}))
-        if user.get("deleted") or user.get("is_bot") or user.get("id") == "USLACKBOT":
+        if user.get("deleted") or user.get("is_bot") or user.get("is_app_user") or user.get("id") == "USLACKBOT":
             raise Denied("Choose an active human Slack member.")
 
     def open(self, client, body, view):
@@ -86,13 +86,15 @@ class SlackUI:
                                   for block in view.get("blocks", [])]}
 
     def queue(self, member_id, command, key):
-        self.ledger.store.atomic(lambda s: enqueue(s, "ledger_inbox", key, "command", {"member_id": member_id, "command": command}))
+        from .invitation_history import enqueue_request
+        self.ledger.store.atomic(lambda s: enqueue_request(s, "ledger_inbox", key, "command",
+                                                          {"member_id": member_id, "command": command}))
 
-    def join_view(self, actor, sponsor=None):
+    def join_view(self, actor, sponsor=None, *, invitation=None):
         participant = self.ledger.participant(actor)
         if participant and participant["opted_in"]:
             return views.participation(self.ledger, actor)
-        return views.consent(sponsor)
+        return views.consent(sponsor, invitation=invitation)
 
     def command(self, body, client):
         raw_actor = body.get("user_id") or body.get("user")
@@ -116,6 +118,11 @@ class SlackUI:
             return
         actor = self.actor(body)
         command, text = body["command"], body.get("text", "").strip()
+        if command == "/ledger" and text in ("suggestions", "suggestions stop"):
+            from .suggestions import request
+            request(self.ledger, actor, raw_actor, hashlib.sha256(body["trigger_id"].encode()).hexdigest(),
+                    stop=text.endswith(" stop"))
+            return "Suggestion updates stopped." if text.endswith(" stop") else "Your suggestion will be in your DM with The Ledger. Use /ledger suggestions stop to stop updates."
         if command == "/ledger" and text in ("join", "opt-in"):
             return self.open(client, body, self.join_view(actor))
         if command == "/ledger" and text in ("leave", "opt-out"):
@@ -191,6 +198,11 @@ class SlackUI:
     def admin_command(self, actor, text, body, client):
         from .admin_access import require_command, help_text
         require_command(self.ledger, actor)
+        if text.split()[:1] == ["review-photo"]:
+            from .tool_photos import review_form
+            if len(text.split()) != 2:
+                raise ValueError("Use /ledger-admin review-photo <entry>.")
+            return self.open(client, body, review_form(self.ledger, actor, text.split()[1]))
         if text.split()[:1] == ["avatar"]:
             from . import admin_avatars
             admin_avatars.authorize(self.ledger, actor)
@@ -300,6 +312,14 @@ class SlackUI:
             return {}
         actor = self.actor(body)
         data, meta = views.values(body), json.loads(body["view"].get("private_metadata") or "{}")
+        if callback == "tool_photo_submit":
+            from .tool_photos import submit
+            submit(self.ledger, actor, meta, data.get("photo") or [])
+            return {}
+        if callback == "tool_photo_decide":
+            from .tool_photos import review
+            review(self.ledger, actor, meta["entry"], data["decision"] == "approve", data.get("reason") or "")
+            return {}
         if callback == "dismiss":
             return {}
         if callback == "admin_avatar_picker":
@@ -310,10 +330,11 @@ class SlackUI:
             if not data.get("agree"):
                 raise ValueError("Explicitly choose to participate to continue.")
             self.confirm_human(actor, client)
-            self.ledger.join(actor, meta.get("sponsor"), introduction=meta.get("introduction"))
+            self.ledger.join(actor, meta.get("sponsor"), introduction=meta.get("introduction"),
+                             invitation=meta.get("invitation"))
             return {"response_action": "update", "view": views.participation(self.ledger, actor, "Opt-in saved")}
         if callback == "leave_confirm":
-            self.ledger.leave(actor)
+            self.ledger.leave(actor, body["user"]["id"])
             return {}
         if callback == "admin_invitation":
             from .admin_access import invite, require_command
@@ -527,6 +548,9 @@ class SlackUI:
         if name in ("intro_yes", "intro_no", "intro_open"):
             from .introductions import action as introduction_action
             return introduction_action(self, body, client, actor)
+        if name in ("invitation_join", "invitation_decline"):
+            from .invitation_audit import action as invitation_action
+            return invitation_action(self, body, client, actor)
         if name == "admin_avatar_generate":
             from . import admin_avatars
             selection = json.loads(value)
@@ -578,6 +602,12 @@ class SlackUI:
             return self.open(client, body, fn(self.ledger, actor))
         if name == "skill_tree":
             return self.queue(actor, "/ledger-skills", "skills:" + body["trigger_id"])
+        if name in ("tool_photo_form", "tool_photo_review"):
+            from .tool_photos import form, review_form
+            view = (form if name == "tool_photo_form" else review_form)(self.ledger, actor, value)
+            if body.get("view", {}).get("type") == "modal":
+                return client.views_push(trigger_id=body["trigger_id"], view=view)
+            return self.open(client, body, view)
         if name == "quest_selection":
             selected = action.get("selected_option", {}).get("value")
             view = views.quest_browser(self.ledger, actor, selected)
@@ -723,8 +753,11 @@ def build_app(ui, token, signing_secret, team_id, bot_id, client=None):
     @app.command(re.compile(r"^/(?:ledger(?:-skills|-quests|-mentor|-project|-admin|-anomaly)?|kudos)$"))
     def commands(ack, body, client):
         try:
-            ui.command(body, client)
-            ack()
+            result = ui.command(body, client)
+            if isinstance(result, str) and body.get("command") == "/ledger" and body.get("text", "").strip() in ("suggestions", "suggestions stop"):
+                ack(response_type="ephemeral", text=result)
+            else:
+                ack()
         except (ValueError, KeyError, TypeError) as error:
             ack(response_type="ephemeral", text=str(error))
 
@@ -753,7 +786,8 @@ def build_app(ui, token, signing_secret, team_id, bot_id, client=None):
             ack()
         except (ValueError, KeyError, TypeError) as error:
             ack()
-            if body.get("actions", [{}])[0].get("action_id") in ("intro_yes", "intro_no", "intro_open"):
+            if body.get("actions", [{}])[0].get("action_id") in (
+                    "intro_yes", "intro_no", "intro_open", "invitation_join", "invitation_decline"):
                 # Stale introduction controls must not create an untracked game DM.
                 return
             actor = ui.actor(body)
@@ -776,6 +810,11 @@ def build_app(ui, token, signing_secret, team_id, bot_id, client=None):
         event = body.get("event", {})
         supported = {"app_home_opened", "app_mention", "message", "member_joined_channel", "member_left_channel", "user_change"}
         if event.get("type") in supported:
-            ui.ledger.store.atomic(lambda s: enqueue(s, "ledger_inbox", "slack:" + body["event_id"], "slack_event", event))
+            from .invitation_history import record, withdrawal
+            def accept(s):
+                if withdrawal(event):
+                    record(s, uid=event["user"], block="withdrawn")
+                enqueue(s, "ledger_inbox", "slack:" + body["event_id"], "slack_event", event)
+            ui.ledger.store.atomic(accept)
         ack()
     return app

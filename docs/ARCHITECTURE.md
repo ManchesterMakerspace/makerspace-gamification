@@ -1,5 +1,7 @@
 # Architecture and contracts
 
+The [checkout recommendation pipeline](CHECKOUT_SUGGESTIONS.md) reads the existing portal and Slack sources on its own queue. `ledger_checkout_suggestions` is the latest-only read contract for WelcomePi and owner of the optional editable DM receipt.
+
 ```mermaid
 flowchart LR
     Slack[Slack events, commands, modals] --> Tunnel[Cloudflare HTTPS / cloudflared]
@@ -32,6 +34,15 @@ and checkout changes through bounded inbox scans. Permanent relationship records
 serialize eligibility, delivery, and joins; they confer no consent. Fixed Python
 text supplies the messages. The independent channel worker handles expiry,
 uncertain receipt recovery, and deletion. Existing collections are reused.
+
+The delivery process also runs a separate scheduling thread for
+`invitation_prepare` and `invitation_slot`. It publishes short-lived ranked
+pages before claiming the local slot, member and Slack identity in one
+transaction. Durable invitation guards coordinate with queued sponsor,
+admin and kudos requests. The ordinary outbox handles channel disclosures
+and one reusable `invitation_audit` job per confirmed invitation. A concurrent
+response requeues the same job after its current lease finishes. Audit
+errors retry independently of consent and DM delivery.
 
 By default, `POST /slack/events`, `/slack/commands`, and `/slack/interactions` use Bolt's signing-secret and timestamp verification plus a single-workspace check. With `SLACK_SOCKET_MODE=true`, one outbound Socket Mode consumer uses the same handlers and workspace checks, authenticated by an app-level token; HTTP callbacks are disabled. Accepted event/command work is persisted before acknowledgement. Modal actions validate and commit their short state transitions synchronously; generation and message delivery are asynchronous. Ingress has no LLM calls. `/health` checks the process; `/ready` checks both Mongo connections and replica-set/sharded topology on the Ledger connection, plus the socket connection when enabled, not collection permissions or worker health. See [Socket Mode configuration](SLACK.md#optional-socket-mode).
 

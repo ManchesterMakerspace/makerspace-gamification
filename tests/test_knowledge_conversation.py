@@ -235,12 +235,25 @@ def test_slack_identity_cache_tracks_exact_current_mapping_and_deactivation(join
     assert cached["slack_id"] == "U99" and cached["deactivated"] is True
 
 
+@pytest.mark.parametrize("change", [{"id": "U2"}, {"id": None}, {"is_app_user": True}])
+def test_rejected_slack_identity_cannot_be_cached_as_verified(joined, change):
+    ledger, store, _, composer, _, slack = joined
+    worker = Worker(ledger, composer, slack, bot_id="UBOT")
+    slack.users_info.side_effect = None
+    slack.users_info.return_value = {"user": {"id": "U1", "deleted": False, "is_bot": False, **change}}
+    assert worker.valid_identity(member()) is None
+    cached = store.get("ledger_catalog", f"identity:{member()}")
+    assert cached["slack_id"] == "U1" and cached["deactivated"] is True
+
+
 def test_slack_user_change_caches_identity_for_the_changed_account(joined):
     ledger, store, _, composer, _, slack = joined
     worker = Worker(ledger, composer, slack, bot_id="UBOT")
     worker.event({"type": "user_change", "user": {"id": "U1", "deleted": False, "is_bot": False}}, "user-refresh")
     cached = store.get("ledger_catalog", f"identity:{member()}")
     assert cached["slack_id"] == "U1" and not cached["deactivated"] and not cached["bot"]
+    worker.event({"type": "user_change", "user": {"id": "U1", "deleted": False, "is_bot": False, "is_app_user": True}}, "user-app")
+    assert store.get("ledger_catalog", f"identity:{member()}")["is_app_user"] is True
     # A bot-status change immediately invalidates this identity for ranking.
     worker.event({"type": "user_change", "user": {"id": "U1", "deleted": False, "is_bot": True}}, "user-bot")
     cached = store.get("ledger_catalog", f"identity:{member()}")

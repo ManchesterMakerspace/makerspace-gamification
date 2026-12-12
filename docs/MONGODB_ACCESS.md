@@ -1,9 +1,25 @@
 # Separate Mongo connections and restricted roles
 
+The checkout suggestions worker reads `tool_checkout_requests`, `tool_groups`, `eventbrite_events` and `eventbrite_attendees`. Before deploying approver invitations, grant the Ledger source reader (`MLAB_URI`) `find` on `checkout_approvers` and `checkout_approver_requests`. These reads check the member's assignments and open applications. The worker counts demand from individual tool checkout requests. [Checkout suggestions](CHECKOUT_SUGGESTIONS.md) · [Role example](../examples/mongodb-roles.js)
+
+The worker writes through `LEDGER_URI`. The `ledger_checkout_suggestions` owner has a string member key, regular expiration index and optional DM receipt. `ledger_context` keeps author/channel/message addresses with its existing TTL, with an index on `(kind, slack_id, at descending)`. Grant WelcomePi `find` on the owner collection separately.
+
 [Once-ever introductions](INTRODUCTIONS.md) reuse `ledger_relationships`,
 `ledger_catalog`, `ledger_inbox`, and `ledger_outbox`; no collection or role grant
 is added. `ledger init` adds a `(kind, slack_id)` relationship index. Member,
 checkout, tool, shop, and Slack-link reads use the existing read-only source role.
+
+Scheduled invitations also read volunteer credits and tasks. The private
+member projection includes continuous paid membership months. The existing
+`ledger_context` 30-day address index supplies post references. Candidate
+pages and their manifests expire via the existing `ledger_catalog` TTL index.
+That collection also holds permanent channel disclosure timestamps and the
+history reconciliation marker. `ledger_relationships` retains member and Slack
+identity guards and withdrawal evidence. Confirmed automatic introductions
+and human DM jobs in `ledger_outbox` retain their respective invitation and
+audit Slack addresses. Reconciliation projects only IDs for matched retained
+withdrawals. No source write, collection, remove privilege or new index is
+needed for scheduling or audit updates.
 
 The optional anomaly service uses a separate, manifest-derived
 `ledger_anomaly_source_reader` role with exact per-collection `find` and
@@ -100,7 +116,7 @@ Mongo `update` plus `insert` permits upserts; `insert` permits implicit creation
 
 `ledger_files` and `ledger_homes` need `find`, `insert`, and `update` on the Ledger database before deploying versions that use them. They have no application-created indexes beyond MongoDB's built-in `_id` index. Regenerate and apply the updated least-privilege role; existing database-user assignments do not gain these collections automatically.
 
-There is no wildcard `ledger_*` resource in the examples: each collection is named. Future collections need an intentional role update. The optional `gamification_ticket_note_writer` role is separate from the standard source reader; it grants only `fix_tickets` find/update and `fix_ticket_events` find/insert. Assign it to the MLAB_URI user only when note persistence is enabled. The normal feature remains usable if that role is absent. A combined `gamification` role includes these optional grants and should be used only when that behavior is intended. `checkout_approvers` remains a trigger-only topic. `volunteer_events` has bounded query reads; `checkins` and `members` also support fixed public aggregate queries that return counts only, while `cards` remain internal arrival-only reads. These answers are available to any human Slack user in DMs and channels where the bot is a member; source identity, Ledger participation and channel history are not needed. The separate ChangeStream2MQTT service retains its own credentials and change-stream permissions; the Ledger user needs no `changeStream` or oplog access.
+There is no wildcard `ledger_*` resource in the examples: each collection is named. Future collections need an intentional role update. The optional `gamification_ticket_note_writer` role is separate from the standard source reader; it grants only `fix_tickets` find/update and `fix_ticket_events` find/insert. Assign it to the MLAB_URI user only when note persistence is enabled. The normal feature remains usable if that role is absent. A combined `gamification` role includes these optional grants and should be used only when that behavior is intended. `volunteer_events` has bounded query reads; `checkins` and `members` also support fixed public aggregate queries that return counts only, while `cards` remain internal arrival-only reads. These answers are available to any human Slack user in DMs and channels where the bot is a member; source identity, Ledger participation and channel history are not needed. The separate ChangeStream2MQTT service retains its own credentials and change-stream permissions; the Ledger user needs no `changeStream` or oplog access.
 
 Mongo collection roles grant access to whole documents, not individual fields. The source adapter's projection still excludes sensitive fields from application use and AI context; it is not a field-level database authorization boundary.
 

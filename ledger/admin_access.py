@@ -6,7 +6,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from slack_sdk.errors import SlackApiError
 
 from .domain import Denied, Ledger
-from .messages import button, escape, section
+from .messages import escape, section
 from .review_notifications import channel_id
 from .sources import sid
 from .storage import enqueue
@@ -31,7 +31,7 @@ def require_command(ledger, actor):
 def help_text(ledger, actor):
     if not command_eligible(ledger, actor):
         return ""
-    review = "review, approve <id>, reject <id> <reason>, publish-quest <id>, reject-quest <id>, verify-quest <quest> @member, complete-quest <quest>"
+    review = "review, review-photo <entry>, approve <id>, reject <id> <reason>, publish-quest <id>, reject-quest <id>, verify-quest <quest> @member, complete-quest <quest>"
     if ledger.sources.role(actor) in ("admin", "board_member"):
         return "Use /ledger-admin invite, avatar [@member], ranks, history, rollback <version>, template <type> <audience>, template-library <type> <audience>, template-history, template-rollback <id>, template-test <type> <audience>, reload-prompts, catalog, quest, ticket-quests, delegates, disable-quest <id> <reason>, coverage @member <reason>, correct-rank @member <slot> <reason>, reconcile, metrics, pause, resume, " + review + "."
     if ledger.sources.role(actor) != "resource_manager":
@@ -45,7 +45,7 @@ def help_text(ledger, actor):
         if "quest_publish" in capabilities:
             actions.extend(["publish-quest <id>", "reject-quest <id>"])
         if "quest_complete" in capabilities:
-            actions.extend(["verify-quest <quest> @member", "complete-quest <quest>"])
+            actions.extend(["review-photo <entry>", "verify-quest <quest> @member", "complete-quest <quest>"])
         review = ", ".join(actions)
     staff = ", delegates, disable-quest <id> <reason>" if ledger.sources.role(actor) == "resource_manager" else ""
     return "Use /ledger-admin " + review + staff + ". Reviews require current scope and independent evidence."
@@ -148,6 +148,8 @@ def invite(ledger, actor, target, sender, message, key):
             chosen_sender = " ".join(str(member.get(k) or "").strip() for k in ("firstname", "lastname")).strip() or "A makerspace administrator"
         d.touch(actor)
         d.touch(target)
+        from .invitation_history import record
+        record(s, target, d.sources.slack_id(target), block="peer_invitation")
         return enqueue(s, "ledger_outbox", "admin-invitation:" + key, "admin_invitation",
             {"actor": actor, "member_id": target, "sender": chosen_sender, "message": message_text})
     return ledger.store.atomic(run)
@@ -225,6 +227,7 @@ def deliver_review_invite(worker, job):
 
 
 def deliver_invitation(worker, job):
+    from .invitation_audit import controls, peer_receipt
     p = job["payload"]
     require_command(worker.ledger, p["actor"])
     worker.ledger.admin(p["actor"])
@@ -240,12 +243,13 @@ def deliver_invitation(worker, job):
         text += "\n\n" + personalized
         blocks.extend(section(personalized[i:i + 2900]) for i in range(0, len(personalized), 2900))
     blocks.extend([section("Joining is your choice. Review the participation notice before opting in."),
-        {"type": "actions", "elements": [button("Join The Ledger", "join", "")]}])
+        controls(job, "Join The Ledger")])
     dm = worker.slack.conversations_open(users=uid)["channel"]["id"]
     worker.assert_live_job(job)
     require_command(worker.ledger, p["actor"])
     worker.ledger.admin(p["actor"])
     if not invitation_eligible(worker.ledger, p["member_id"]):
         raise Denied("Invitation is no longer eligible.")
-    worker.slack.chat_postMessage(channel=dm, text=text, blocks=blocks,
+    response = worker.slack.chat_postMessage(channel=dm, text=text, blocks=blocks,
         client_msg_id=str(uuid5(NAMESPACE_URL, job["_id"])))
+    worker.store.atomic(lambda s: peer_receipt(s, job, uid, dm, response["ts"]))

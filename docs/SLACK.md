@@ -1,10 +1,30 @@
 # Slack application manifest and installation
 
-Optional [once-ever introductions](INTRODUCTIONS.md) ask eligible never-joined
-members about RPGs, then offer the existing explicit consent form. Both stages
-allow 14 days; closing the modal does not reset its deadline. Decline/timeout
-deletes only the bot's introduction messages and leaves peer invitations available.
-No additional Slack scopes or callback URLs are required.
+[Tool photo quests](TOOL_PHOTOS.md) use existing `files:read`, `files:write`,
+DM, interactive modal and chat permissions. Configure private staff review
+and register Ledge Chat. Use `/ledger-quests` to browse, **Submit photo**
+to respond, and **Review photo** or `/ledger-admin review-photo <entry>`
+for authorized review. No additional slash command or AI endpoint is needed.
+
+Use `/ledger suggestions` to receive your current checkout recommendation by DM. Future revisions edit the same message. `/ledger suggestions stop` stops updates. Both are independent of game opt-in. These [recommendations](CHECKOUT_SUGGESTIONS.md) can draw on your own recent messages in joined public and private channels while observation is on. They never quote channel text on WelcomePi. `/ledger preferences` controls observation.
+
+Optional [once-ever introductions](INTRODUCTIONS.md) ask about RPGs after a
+qualifying checkout or renewal, or offer **Review and opt in** directly in a
+scheduled DM. Each stage allows 14 days. Decline or timeout deletes the bot's
+introduction messages and leaves peer invitations available.
+
+For scheduled offers, The Ledger posts a notice once in each approved joined
+channel. Only subsequent human posts and replies from the last 30 days can
+help prioritize an invitation. This use checks the fact of posting and
+ignores what you said. Disable observation in `/ledger preferences` to stop
+automatic invitations. Use `/ledger leave` to confirm an opt-out even if you
+never joined. No additional Slack scopes or callback URLs are required.
+
+Everyone with access to **#ledger-audit** can see invited Slack IDs, send
+times and responses, including dedicated human invitations. Review channel
+access before deployment. Invite the bot manually. Keep the existing
+message and membership event subscriptions for public and private channels
+and DMs. See [invitation audit behavior](INTRODUCTIONS.md#invitation-audit).
 
 [slack-manifest.json](../slack-manifest.json) is the importable example manifest for The Ledger's single-workspace HTTP app. Replace every `LEDGER_HOST` with the public Cloudflare Tunnel hostname, without a scheme or path (for example `ledger.example.org`). It contains no credentials. Slack's [manifest reference](https://docs.slack.dev/reference/app-manifest/) defines the JSON format.
 

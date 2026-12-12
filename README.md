@@ -1,5 +1,13 @@
 # The Ledger
 
+[Weekly tool photography](docs/TOOL_PHOTOS.md) invites participants of
+every rank to contribute photos to the tool catalog. Deploy the portal
+import endpoint and configure the bot before enabling the schedule.
+
+The Ledger generates checkout suggestions after a qualifying checkout or a member request and rechecks existing suggestions nightly. Members can see their paragraph on WelcomePi or request updates by Slack DM. [Checkout suggestions](docs/CHECKOUT_SUGGESTIONS.md)
+
+To regenerate suggestions for every paid-up member, run `ledger suggestions-backfill --run-id checkout-refresh-01`. Reuse the run ID to resume interrupted enrollment. The worker generates the paragraphs in the background. [Compose command and progress query](docs/CHECKOUT_SUGGESTIONS.md#regenerate-paragraphs-for-all-active-members)
+
 An opt-in Slack world system for makerspace members. The journey is **learn → make → receive feedback → demonstrate competence → teach and contribute**. XP makes progress visible; it cannot replace clearance, breadth, mentoring, or service requirements.
 
 The implementation is a Python Slack Bolt application with durable Mongo inbox/outbox workers, a vLLM Chat Completions composer, and MQTT reconciliation. Rails and React collections remain read-only. No game rank grants tool access or administrative authority.
@@ -51,6 +59,13 @@ The Ledger narration uses [versioned message-type JSON files](ledger/prompts), w
 The shared [Prompt Matrix Template](ledger/prompts/prompt_matrix.xml.md) codifies roles, game rules, personality, and channel/DM conduct in hybrid XML/Markdown. Set `LEDGER_PROMPT_MATRIX_DOC_URL` to optionally load it from a Google Doc on worker startup; `/ledger-admin reload-prompts` requests a fresh copy. Failed refreshes retain valid policy, and existing deliveries retain their snapshots. See [matrix design, authentication, reload, and validation](docs/PROMPT_MATRIX.md).
 
 ## Member experience
+
+Optional [scheduled invitations](docs/INTRODUCTIONS.md) offer active, eligible
+members a one-time choice at 10:24 AM and 6:06 PM Eastern. The feature defaults
+off and shares a lifetime limit with checkout and renewal introductions.
+Only a submitted consent form enrolls a member. Confirmed invitation DMs and
+their outcomes are recorded in **#ledger-audit**. Review channel membership
+before deployment using the [rollout checklist](docs/SCHEDULED_INVITATIONS_PLAN.md).
 
 | Command | Purpose |
 | --- | --- |

@@ -91,11 +91,14 @@ cannot outlive a prematurely completed acknowledgment.
 
 | ID prefix | Contents |
 | --- | --- |
-| `current:<member>` | Rank/revision, username, exact Qwen-image prompt, `avatar`/`avatar512` Slack references, sizes/checksums, token usage, seconds and UTC `job_end_time` |
+| `current:<member>` | Rank/revision, username, exact Qwen-image prompt, `avatar`/`avatar512` Slack file IDs, permalinks and pixel dimensions, token usage, seconds and UTC `job_end_time` |
 | `job:<job-id>` | Frozen policy/prompt selection, sanitized context, reference checksums, model/settings/seed, upload stages and bounded attempt metrics |
 | `reference:<member>` | User-owned file ID, validation checksum, objective description; removal creates a tombstone |
 | `state:<member>`, `trigger:<hash>` | Sequence and deterministic milestone deduplication |
 | `notice:<member>` | Confirmed latest DM receipt and first-notification timestamp |
+
+Older generated-avatar receipts can contain a `sha256` field for the local
+JPEG. Existing avatars continue to use their Slack file IDs and need no migration.
 
 Jobs remain in `ledger_outbox`; the global runtime lease uses `ledger_catalog`.
 The role examples explicitly grant find/insert/update/createIndex on

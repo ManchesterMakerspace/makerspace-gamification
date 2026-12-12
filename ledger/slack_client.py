@@ -1,5 +1,7 @@
 """Slack WebClient that records useful, privacy-aware API failures."""
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 import math
 import threading
@@ -10,6 +12,23 @@ from slack_sdk.errors import SlackApiError
 
 
 log = logging.getLogger(__name__)
+_post_check = ContextVar("slack_post_check", default=None)
+
+
+class PostCancelled(Exception):
+    """The local preflight stopped the post before sending an HTTP request."""
+
+
+@contextmanager
+def check_before_post(check):
+    """Apply a last check after Slack cooldown, isolated from other queue threads."""
+    token = _post_check.set(check)
+    try:
+        yield
+    finally:
+        _post_check.reset(token)
+
+
 _SECRET_KEYS = {"token", "access_token", "authorization", "password", "secret", "cookie",
                 "response_url", "trigger_id"}
 _PRIVATE_CALL_KEYS = {"text", "blocks", "view", "file", "files", "attachments", "metadata",
@@ -74,6 +93,16 @@ class SlackCallDebugClient(WebClient):
 
     def api_call(self, api_method, **kwargs):
         self._wait_for_rate_limit()
+        check = _post_check.get()
+        if api_method == "chat.postMessage" and check:
+            try:
+                allowed = check()
+            except Exception as exc:
+                # No HTTP post has been attempted. A failed lookup here cannot
+                # consume a recipient's lifetime limit.
+                raise PostCancelled() from exc
+            if not allowed:
+                raise PostCancelled()
         try:
             return super().api_call(api_method, **kwargs)
         except SlackApiError as exc:

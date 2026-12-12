@@ -13,6 +13,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from slack_sdk.errors import SlackApiError
 from bson import json_util
 
+from . import invitation_audit
 from .community import Community, enqueue_project_home_refresh
 from .domain import Denied, Ledger, enqueue_home_refresh
 from .messages import button, escape, section
@@ -22,7 +23,7 @@ from .result_summaries import SummaryBusy, SummaryPending
 from .slack_client import retry_after_seconds
 from .sources import FIELDS, sid
 from .storage import enqueue, now
-from .views import home, home_private_metadata, home_processing
+from .views import INVITATION_PRIVACY, home, home_private_metadata, home_processing
 
 log = logging.getLogger(__name__)
 
@@ -126,6 +127,11 @@ class Worker:
         def write(s):
             current = s.get(collection, job["_id"])
             if current and current.get("lease") == job["lease"] and current["status"] == "working":
+                if job["kind"] == "invitation_audit" and current["payload"] != job["payload"]:
+                    # A response raced the audit write. Keep the same serialized delivery job.
+                    current.update(status="pending", attempts=0, available_at=now(), last_error=None)
+                    s.put(collection, current)
+                    return
                 current.update(status=status, available_at=now() + timedelta(seconds=delay), last_error=error)
                 if deferred:
                     current["attempts"] = max(0, current.get("attempts", 1) - 1)
@@ -143,6 +149,9 @@ class Worker:
                                     payload[nested].pop(field, None)
                         current["payload"] = payload
                 s.put(collection, current)
+                if status in ("done", "failed", "cancelled") and job["kind"] in ("command", "kudos_submit"):
+                    from .invitation_history import pending
+                    pending(s, job, release=True)
                 if collection == "ledger_outbox" and job["kind"] == "kudos_submit" and status == "failed":
                     from .kudos_submission import failed
                     failed(s, job)
@@ -192,6 +201,9 @@ class Worker:
             self.reconcile_channels()
         elif job["kind"] == "home_reconcile":
             self.reconcile_homes(job)
+        elif job["kind"] == "tool_photo_tick":
+            from .tool_photos import reconcile
+            reconcile(self.ledger)
         elif job["kind"] in ("ticket_quest_change", "ticket_quest_reconcile"):
             from .ticket_quests import TicketQuests
             TicketQuests(self.ledger).reconcile(job["payload"].get("ticket_id"))
@@ -274,11 +286,13 @@ class Worker:
         if is_ineligible_slack_id(slack_id) and not allow_ineligible:
             return None
         user = self.slack.users_info(user=slack_id)["user"]
-        invalid = bool(user.get("deleted") or user.get("is_bot") or slack_id == "USLACKBOT")
+        invalid = bool(user.get("id") != slack_id or user.get("deleted") or user.get("is_bot")
+                       or user.get("is_app_user") or slack_id == "USLACKBOT")
+        # Only explicit Slack flags can verify a human for knowledge ranking.
         deleted = user.get("deleted") if type(user.get("deleted")) is bool else None
         bot = user.get("is_bot") if type(user.get("is_bot")) is bool else None
         self.store.atomic(lambda s: s.put("ledger_catalog", {"_id": f"identity:{member_id}", "slack_id": slack_id,
-            "deactivated": True if slack_id == "USLACKBOT" else deleted, "bot": bot, "at": now()}))
+            "deactivated": True if invalid else deleted, "bot": bot, "at": now()}))
         return None if invalid else slack_id
 
     def queue_sponsorship_reminder_followup(self, member_id, event, accepted_member_id=None):
@@ -755,6 +769,16 @@ class Worker:
 
     def event(self, event, key, attempts=1):
         kind = event.get("type")
+        from . import invitation_notices as notices
+        notices.event(self, event)
+        if kind == "message" and not event.get("subtype"):
+            from .suggestions import enabled as suggestions_enabled
+            from .suggestion_history import live_event, stamp
+            at = stamp(event.get("ts"))
+            if ((event.get("thread_ts") and suggestions_enabled())
+                    or (notices.active() and at and event.get("channel") in notices.approved()
+                        and notices.disclosed(self.store, event["channel"], at))):
+                live_event(self.ledger, event)
         from .introductions import event as introduction_event
         if introduction_event(self, event):
             return "introduction_handled"
@@ -784,7 +808,7 @@ class Worker:
                 deleted = user.get("deleted") if type(user.get("deleted")) is bool else None
                 bot = user.get("is_bot") if type(user.get("is_bot")) is bool else None
                 self.store.atomic(lambda s: s.put("ledger_catalog", {"_id": f"identity:{member_id}", "slack_id": user["id"],
-                    "deactivated": deleted, "bot": bot, "at": now()}))
+                    "deactivated": deleted, "bot": bot, "is_app_user": bool(user.get("is_app_user")), "at": now()}))
                 self.ledger.reconcile(member_id)
                 if not user.get("deleted") and not user.get("is_bot") and self.ledger.active(member_id):
                     def queue_photo_refresh(s):
@@ -958,8 +982,9 @@ class Worker:
         member_id = sid(member["_id"])
         is_dm = event.get("channel_type") == "im" or channel.startswith("D")
         text = event.get("text", "")
-        if is_dm and text.strip().lower() in ("opt out", "opt-out", "leave"):
-            self.ledger.leave(member_id)
+        from .invitation_history import withdrawal
+        if is_dm and withdrawal(event):
+            self.ledger.leave(member_id, event["user"])
             return "opt_out_saved"
         self.ledger.require_member(member_id)
         managed = {c["channel_id"] for c in self.store.select("ledger_channels", {"kind": "channel"})}
@@ -1228,9 +1253,14 @@ class Worker:
                     except Denied:
                         pass
                 summary += self.cooperative_reviews(actor)
+            from .tool_photos import review_summary
+            summary += review_summary(l, actor)
         elif args and args[0] in ("approve", "reject") and len(args) >= 2:
             doc = self.store.get("ledger_evidence", args[1])
-            if doc and doc.get("kind") == "quest_submission":
+            if doc and doc.get("kind") == "tool_photo_entry":
+                from .tool_photos import review
+                review(l, actor, args[1], args[0] == "approve", " ".join(args[2:]))
+            elif doc and doc.get("kind") == "quest_submission":
                 from .quests import Quests
                 Quests(l).verify(actor, args[1], args[0] == "approve", " ".join(args[2:]))
             else:
@@ -1811,6 +1841,23 @@ class Worker:
     def outbox(self, job):
         p = job["payload"]
         kind = job["kind"]
+        if kind == "invitation_audit":
+            return invitation_audit.deliver(self, job)
+        if kind in ("message", "kudos", "admin_invitation") and job.get("invitation"):
+            # A confirmed private invitation already has a receipt, even if
+            # the worker lost its lease before completing the original job.
+            if job["invitation"].get("sponsor"):
+                self.queue_sponsorship_reminder_followup(job["invitation"]["sponsor"], "invitation_sent", p["member_id"])
+            return
+        if kind == "invitation_notice":
+            from .invitation_notices import deliver
+            return deliver(self, job)
+        if kind in ("invitation_prepare", "invitation_slot"):
+            from .scheduled_invitations import process
+            return process(self, job)
+        if kind.startswith("suggestion_"):
+            from .suggestions import process
+            return process(self, job)
         if kind in ("intro_send", "intro_maintain"):
             from .introductions import maintain, send
             return send(self, job) if kind == "intro_send" else maintain(self, p["member_id"])
@@ -1835,6 +1882,9 @@ class Worker:
             from .avatars import deliver
             return deliver(self, job)
         member_id = p.get("member_id")
+        if kind.startswith("tool_photo_"):
+            from .tool_photos import deliver
+            return deliver(self, job)
         if kind.startswith("ticket_quest_"):
             if (self.store.get("ledger_catalog", "control") or {}).get("paused"):
                 raise ReviewDeliveryBusy()
@@ -1975,7 +2025,7 @@ class Worker:
             generation = participant.get("consent_generation", 0)
             if generation != p["consent_generation"]:
                 raise Denied("Observation settings changed.")
-            text = "Observation is on by default for eligible members, whether or not you join The Ledger, after receiving this notice. The System observes only new messages in configured Ledger channels, kudos issuance metadata, and verified volunteer activity. DMs and original kudos text are excluded. Suggestions are audit-only: they do not change XP or ranks or send recognition messages. To opt out, use /ledger preferences and uncheck Allow observation. Game participation and arrival mentions are separate. Ask staff about the audit process."
+            text = "Observation is on by default for eligible members, whether or not you join The Ledger. After this notice, engagement proposals can use new messages in configured Ledger channels, kudos issuance metadata, and verified volunteer activity. DMs and original kudos text are excluded. Engagement proposals are audit-only: they do not change XP or ranks or send recognition messages. Checkout suggestions use your own posts and replies from the past 30 days in any channel The Ledger has joined, including private channels. Disable observation to exclude Slack activity. Checkouts and completed volunteer work still inform suggestions. Your paragraph can appear on WelcomePi after a local fob tap. Use /ledger suggestions to request it privately. To opt out, use /ledger preferences and uncheck Allow observation. Game participation and arrival mentions are separate. Ask staff about the audit process." + INVITATION_PRIVACY
             dm = self.slack.conversations_open(users=uid)["channel"]["id"]
             self.assert_live_job(job)
             latest = self.ledger.preference_profile(member_id)
@@ -2316,9 +2366,13 @@ class Worker:
             display = self.ledger.presentation(self.ledger.participant(member_id)["rank"])
             blocks.insert(0, section(f"{display['emoji']} <@{uid}> · {escape(display['name'])}"))
             canonical = f"{display['name']} <@{uid}>\n" + canonical
-        if p["type"] in ("onboarding", "invitation") and not self.ledger.active(member_id):
-            sponsor = facts.get("sponsor", "")
-            blocks.append({"type": "actions", "elements": [button("Opt in to The Ledger", "join", sponsor)]})
+        inviting = p["type"] == "invitation"
+        if inviting:
+            if audience != "member" or self.ledger.active(member_id):
+                raise Denied("The participation invitation is no longer needed.")
+            blocks.append(invitation_audit.controls(job, "Opt in to The Ledger"))
+        elif p["type"] == "onboarding" and not self.ledger.active(member_id):
+            blocks.append({"type": "actions", "elements": [button("Opt in to The Ledger", "join", "")]})
         if facts.get("submission"):
             blocks.append({"type": "actions", "elements": [button("Acknowledge mentoring", "ack_mentoring", facts["submission"])]})
         if facts.get("buddy"):
@@ -2327,7 +2381,10 @@ class Worker:
             blocks.append({"type": "actions", "elements": [button("Explore quests", "browse_quests", "")]})
         response = self.post_message(channel=channel, text=composed["text"] + "\n" + canonical, blocks=blocks,
                                    client_msg_id=str(uuid5(NAMESPACE_URL, job["_id"])), unfurl_links=False, unfurl_media=False)
-        if p["type"] == "invitation" and facts.get("sponsor"):
+        if inviting:
+            self.store.atomic(lambda s: invitation_audit.peer_receipt(
+                s, job, uid, channel, response["ts"], facts.get("sponsor")))
+        if inviting and facts.get("sponsor"):
             self.queue_sponsorship_reminder_followup(facts["sponsor"], "invitation_sent", member_id)
         if p.get("ai_decision") and audience == "member":
             def receipt(s):
@@ -2376,14 +2433,16 @@ class Worker:
         blocks = [section(header), section(composed["text"]), section(e["message"])]
         if e.get("shop_name"):
             blocks.append(section("Context: " + escape(e["shop_name"]) + (" / " + escape(e["tool_name"]) if e.get("tool_name") else "")))
-        if not public and e.get("invite") and not self.ledger.active(recipient):
-            rel = self.store.get("ledger_relationships", f"sponsor:{recipient}") or {}
-            blocks.append({"type": "actions", "elements": [button("Explore The Ledger and opt in", "join", rel.get("giver", giver))]})
+        inviting = not public and e.get("invite") and not self.ledger.active(recipient)
+        if inviting:
+            blocks.append(invitation_audit.controls(job, "Explore The Ledger and opt in"))
         channel = self.shared_channel() if public else self.slack.conversations_open(users=uid)["channel"]["id"]
         response = self.post_message(channel=channel, text=accessible + "\n" + e["message"], blocks=blocks,
             client_msg_id=str(uuid5(NAMESPACE_URL, job["_id"])), unfurl_links=False, unfurl_media=False)
         def receipt(s):
             self.kudos_receipt(s, job, {"status": "delivered", "channel": channel, "ts": response["ts"], "at": now()})
+            if inviting:
+                invitation_audit.peer_receipt(s, job, uid, channel, response["ts"], giver)
         self.store.atomic(receipt)
         if e.get("invite") and not self.ledger.active(recipient):
             self.queue_sponsorship_reminder_followup(giver, "invitation_sent", recipient)

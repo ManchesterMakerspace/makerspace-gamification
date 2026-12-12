@@ -50,6 +50,35 @@ class Index:
         self.removed.append(thread_id)
 
 
+def test_knowledge_cli_import_remove_and_list_without_slack(env, tmp_path, monkeypatch, capsys):
+    from ledger import cli
+    from ledger.knowledge_index import KnowledgeIndex
+
+    ledger, store, sources, *_ = env
+    index = Index()
+    monkeypatch.setenv("SLACK_TEAM_ID", "T123")
+    monkeypatch.setattr(cli, "database_ledger", lambda: ledger)
+    monkeypatch.setattr(cli, "dependencies", lambda: pytest.fail("Knowledge commands do not need Slack"))
+    monkeypatch.setattr(store, "ready", lambda: None, raising=False)
+    monkeypatch.setattr(sources, "ready", lambda: None)
+    monkeypatch.setattr(KnowledgeIndex, "from_env", lambda *_: index)
+    monkeypatch.setattr(QwenDistiller, "__call__", lambda self, messages: summary(messages))
+
+    def run(*args):
+        monkeypatch.setattr("sys.argv", ["ledger", *args])
+        cli.main()
+        return json.loads(capsys.readouterr().out)
+
+    path = archive(tmp_path / "export.zip", [message("10.000001", "Where is the drill press?")])
+    assert run("knowledge-import", "--export", str(path))["ready"] == 1
+    assert len(index.published) == 1
+    thread = "T123:C123:10.000001"
+    assert run("knowledge-remove", "--thread-id", thread) == {"removed": True}
+    assert index.removed[-1] == thread
+    [record] = run("knowledge-list")
+    assert record["_id"] == thread and record["status"] == "removed"
+
+
 def test_reconstructs_threads_resolves_names_and_drops_noise(tmp_path):
     rows = [message("10.000001", "How to use <#C123> and <@U456>?"),
             message("11.000001", "Use the guide", "U456", thread_ts="10.000001"),

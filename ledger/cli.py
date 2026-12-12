@@ -13,7 +13,7 @@ from wsgiref.simple_server import make_server
 import paho.mqtt.client as mqtt
 from slack_sdk import WebClient
 
-from .domain import Ledger
+from .domain import Denied, Ledger
 from .http import HTTPApp
 from .messages import DEFAULT_MODEL, ChatAPI, Composer
 from .prompt_matrix import PromptMatrix
@@ -23,6 +23,7 @@ from .storage import connect, connect_database, enqueue, now
 from .slack_client import SlackCallDebugClient
 from .worker import Worker, ingest_mqtt
 from .anomaly.slack import ANOMALY_KINDS
+from . import invitation_notices, scheduled_invitations, suggestions
 
 
 CHANNEL_KINDS = ["remove", "invite", "provision_slot", "review_channel_invite", "intro_maintain"]
@@ -40,6 +41,10 @@ def periodic_reconcile_key(timestamp):
 
 def outbox_filters(queue):
     """Disjoint lanes: slow routine delivery cannot claim interactive/results work."""
+    if queue == "invitations":
+        return {"kinds": scheduled_invitations.KINDS}
+    if queue == "suggestions":
+        return {"kinds": suggestions.KINDS}
     if queue == "avatars":
         return {"kinds": AVATAR_KINDS}
     if queue == "homes":
@@ -50,7 +55,8 @@ def outbox_filters(queue):
         return {"kinds": RESULT_KINDS}
     if queue == "interactive":
         return {"kinds": INTERACTIVE_KINDS}
-    return {"exclude": CHANNEL_KINDS + RESULT_KINDS + INTERACTIVE_KINDS + HOME_KINDS + AVATAR_KINDS + ANOMALY_KINDS}
+    return {"exclude": CHANNEL_KINDS + RESULT_KINDS + INTERACTIVE_KINDS + HOME_KINDS + AVATAR_KINDS
+            + ANOMALY_KINDS + suggestions.KINDS + scheduled_invitations.KINDS}
 
 
 def home_should_yield(store):
@@ -155,15 +161,21 @@ def bootstrap(ledger, client):
 
 def main():
     parser = argparse.ArgumentParser(description="The Ledger")
-    parser.add_argument("action", choices=["init", "bootstrap", "serve", "worker", "reconcile", "dry-run", "prompt-matrix", "prepare-reads", "slack-check", "knowledge-import", "knowledge-remove", "knowledge-list"])
+    parser.add_argument("action", choices=["init", "bootstrap", "serve", "worker", "reconcile", "dry-run",
+                                           "suggestions-dry-run", "suggestions-backfill", "invitations-dry-run", "prompt-matrix",
+                                           "prepare-reads", "slack-check", "knowledge-import", "knowledge-remove", "knowledge-list"])
     parser.add_argument("--export", help="Native Slack export ZIP for knowledge-import")
     parser.add_argument("--thread-id", help="Workspace:channel:thread timestamp for knowledge-remove")
     parser.add_argument("--socket", action="store_true", help="For slack-check: open a temporary Socket Mode connection; stop normal ingress first")
+    parser.add_argument("--member", help="Rails member ID for suggestions-dry-run")
+    parser.add_argument("--run-id", help="Identifier for suggestions-backfill. Reuse it to resume the same run.")
     parser.add_argument("--verify", action="store_true", help="Compare prepared optimized reads with legacy reads without sending messages")
     parser.add_argument("--port", type=int, default=3000)
-    parser.add_argument("--queue", choices=["all", "inbox", "outbox", "channels", "engagement", "results", "interactive", "avatars"], default="all")
+    parser.add_argument("--queue", choices=["all", "inbox", "outbox", "channels", "engagement", "results", "interactive", "avatars", "suggestions"], default="all")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    if args.run_id is not None and args.action != "suggestions-backfill":
+        parser.error("--run-id is only valid for suggestions-backfill")
     if args.action in ("knowledge-import", "knowledge-remove", "knowledge-list"):
         from .slack_knowledge_import import COLLECTION, KnowledgeImporter, QwenDistiller
         from .knowledge_index import KnowledgeIndex
@@ -190,6 +202,22 @@ def main():
         print(json.dumps(result))
         if result["error"] or result["busy"]:
             raise SystemExit(1)
+        return
+    if args.action == "suggestions-backfill":
+        if args.member is not None:
+            parser.error("suggestions-backfill operates on all paid-up members and does not accept --member")
+        run_id = secrets.token_hex(8) if args.run_id is None else args.run_id
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", run_id):
+            parser.error("--run-id must be 1–64 letters, digits, hyphens or underscores, starting with a letter or digit")
+        logging.info("Checkout suggestions backfill run_id=%s", run_id)
+        ledger = database_ledger()
+        ledger.store.ready()
+        ledger.sources.ready()
+        try:
+            result = suggestions.backfill(ledger, run_id)
+        except Denied as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps(result))
         return
     if args.action == "slack-check":
         from .slack_check import run
@@ -226,10 +254,30 @@ def main():
     ledger, composer, client = dependencies()
     ledger.store.ready()
     ledger.sources.ready()
-    if args.action == "init":
+    if args.action == "invitations-dry-run":
+        from .invitation_candidates import dry_run
+        print(json.dumps(dry_run(Worker(ledger, composer, client), now())))
+    elif args.action == "suggestions-dry-run":
+        if not args.member:
+            parser.error("--member is required for suggestions-dry-run")
+        worker = Worker(ledger, composer, client)
+        stamp = now()
+        owner = ledger.store.get(suggestions.COLLECTION, args.member) or {}
+        inspected = suggestions.inspect_member(worker, args.member, owner, stamp)
+        if not inspected:
+            print(json.dumps({"eligible": False}))
+            return
+        _, anchors, _, options, stats, chat = inspected
+        _, changed = suggestions.refresh_state(owner, inspected, stamp)
+        end = suggestions.candidates.expiration(options, stamp) if changed else owner["expiration"]
+        print(json.dumps({"eligible": True, "would_refresh": changed, "checkout_count": len(anchors), "selected": options,
+                          "slack_excerpt_count": len(chat), "expiration": end.isoformat(), **stats}))
+    elif args.action == "init":
         ledger.store.indexes()
         ledger.seed()
         ledger.backfill_sponsor_invitations()
+        from .invitation_history import reconcile
+        reconcile(ledger)
     elif args.action == "bootstrap":
         bootstrap(ledger, client)
     elif args.action == "dry-run":
@@ -253,15 +301,35 @@ def main():
         def run(queue):
             last = 0
             last_ticket_scan = 0
+            last_photo_scan = None
             last_home_scan = 0
             last_avatar_scan = None
+            last_suggestion_scan = None
+            last_invitation_scan = last_notice_scan = None
             last_metrics = 0
             while not stop.is_set():
                 try:
+                    if queue == "invitations":
+                        if last_invitation_scan is None or time.monotonic() - last_invitation_scan >= 3:
+                            scheduled_invitations.schedule(ledger, now())
+                            last_invitation_scan = time.monotonic()
+                    if queue == "outbox" and (last_notice_scan is None or time.monotonic() - last_notice_scan >= 60):
+                        invitation_notices.schedule(ledger.store, now())
+                        last_notice_scan = time.monotonic()
+                    if queue == "suggestions" and not suggestions.enabled():
+                        stop.wait(5)
+                        continue
+                    if queue == "suggestions" and (last_suggestion_scan is None or time.monotonic() - last_suggestion_scan >= 60):
+                        last_suggestion_scan = time.monotonic()
+                        suggestions.schedule(ledger, now())
                     if time.monotonic() - last_metrics >= 60:
                         from .read_metrics import log_metrics
                         log_metrics()
                         last_metrics = time.monotonic()
+                    if queue == "inbox" and (last_photo_scan is None or time.monotonic() - last_photo_scan >= 30):
+                        from .tool_photos import schedule
+                        schedule(ledger, now())
+                        last_photo_scan = time.monotonic()
                     if queue == "inbox" and time.monotonic() - last >= RECONCILE_INTERVAL_SECONDS:
                         ledger.store.atomic(lambda s: enqueue(s, "ledger_inbox", periodic_reconcile_key(time.time()), "reconcile", {}))
                         if time.monotonic() - last_ticket_scan >= 3600:
@@ -292,7 +360,9 @@ def main():
                 except Exception as exc:
                     logging.warning("Worker queue %s unavailable: %s", queue, type(exc).__name__)
                     stop.wait(2)
-        queues = ["inbox", "outbox", "channels", "engagement", "results", "interactive", "homes", "avatars"] if args.queue == "all" else [args.queue, "homes"] if args.queue == "outbox" else [args.queue]
+        queues = ["inbox", "outbox", "channels", "engagement", "results", "interactive", "homes", "avatars", "suggestions"] if args.queue == "all" else [args.queue, "homes"] if args.queue == "outbox" else [args.queue]
+        if "outbox" in queues:
+            queues.append("invitations")
         threads = [Thread(target=run, args=(q,), name=q, daemon=True) for q in queues]
         for thread in threads:
             thread.start()

@@ -114,7 +114,7 @@ class _LiveHumanVerifier:
             response.raise_for_status()
             payload = response.json()
             user = payload.get("user") if payload.get("ok") is True else None
-            return bool(isinstance(user, dict) and user.get("id") == uid
+            return bool(isinstance(user, dict) and user.get("id") == uid and not user.get("is_app_user")
                         and user.get("deleted") is False and user.get("is_bot") is False)
         except (requests.RequestException, ValueError, TypeError, AttributeError):
             return False
@@ -127,7 +127,7 @@ def _role_boost(sources, participants, clock, cache=None, store=None, verify_hum
     best = 0.0
     cache = cache if cache is not None else {}
     for uid in list(participants or ())[:30]:
-        if not isinstance(uid, str) or not _USER.fullmatch(uid):
+        if not isinstance(uid, str) or not _USER.fullmatch(uid) or uid == "USLACKBOT":
             continue
         if uid in cache:
             best = max(best, cache[uid])
@@ -168,7 +168,10 @@ def _role_boost(sources, participants, clock, cache=None, store=None, verify_hum
         state = store.get("ledger_catalog", f"identity:{member_id}") if store and member_id is not None else None
         checked = _timestamp(state.get("at")) if state else None
         fresh = bool(state and state.get("slack_id") == uid and checked is not None and 0 <= clock - checked <= 86400)
-        verified = (state.get("deactivated") is False and state.get("bot") is False) if fresh else bool(verify_human and verify_human(uid))
+        if fresh:
+            verified = state.get("deactivated") is False and state.get("bot") is False and not state.get("is_app_user")
+        else:
+            verified = bool(verify_human and verify_human(uid))
         if not verified:
             continue
         cache[uid] = 0.10 if staff else 0.04
@@ -196,7 +199,8 @@ class KnowledgeIndex:
         vectors = Chroma(client=client, collection_name="ledger_slack_knowledge_v1",
                          collection_metadata={"hnsw:space": "cosine"},
                          embedding_function=PrivateEmbeddings(os.getenv("LEDGER_EMBEDDING_URL", "http://ledger-embeddings:80")))
-        splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(chunk_size=1600, chunk_overlap=120)
+        splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
+            encoding_name="cl100k_base", chunk_size=1600, chunk_overlap=120)
         return cls(store, sources, vectors, splitter,
                    verify_human_factory=lambda deadline: _LiveHumanVerifier(os.getenv("SLACK_BOT_TOKEN", ""), deadline))
 
