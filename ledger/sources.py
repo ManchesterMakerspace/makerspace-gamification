@@ -31,10 +31,10 @@ FIELDS = {
 }
 
 
-# Separate from FIELDS: these projections are private to the suggestion worker.
+# Separate from FIELDS: narrow reads for suggestions and completed avatar tasks.
 # Adding a read here must not expand general member queries or MQTT subscriptions.
 SUGGESTION_FIELDS = {
-    "members": "firstname startDate continuous_paid_membership_months continuous_paid_membership_estimated",
+    "members": "firstname",
     "tool_checkouts": "member_id tool_id checked_out_at expires_on revoked_at superseded_by_id renewed_from_id reinstated_from_id",
     "shops": "name disabled out_of_service",
     "tools": "name shop_id prerequisite_ids disabled open out_of_service",
@@ -43,10 +43,11 @@ SUGGESTION_FIELDS = {
     "checkout_approver_requests": "tool_id",
     "tool_groups": "included_tool_ids",
     "volunteer_credits": "task_id status reversed reversal_of_id",
-    "volunteer_tasks": "title shop_id prerequisite_tool_ids",
+    "volunteer_tasks": "title shop_id prerequisite_tool_ids status parent_task_id claimed_at day_of_week next_available ticket_id",
+    "fix_tickets": "status reporter_id",
     "volunteer_events": "title shop_id prerequisite_tool_ids event_date",
     "eventbrite_attendees": "organization_id event_id status",
-    "eventbrite_events": "organization_id eventbrite_id name starts_at ends_at status invalidated_at",
+    "eventbrite_events": "organization_id eventbrite_id name summary starts_at ends_at status invalidated_at",
 }
 
 # Do not add tenure to general member projections, MQTT or chat.

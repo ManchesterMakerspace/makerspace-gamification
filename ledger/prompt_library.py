@@ -10,7 +10,16 @@ from string import Formatter
 TYPES = ["onboarding", "return", "opt_out", "invitation", "checkout_earned", "checkout_granted", "volunteer_credit",
          "kudos", "recruitment", "rank_up", "shop_complete", "boss", "stewardship", "challenge", "first_build",
          "develop_mentor", "mentoring", "correction", "conversation", "community_count", "status", "delivery", "project", "quest", "avatar",
-         "anomaly_explain", "anomaly_propose", "checkout_suggestion"]
+         "anomaly_explain", "anomaly_propose", "checkout_suggestion", "checkout_suggestion_beginner"]
+SUGGESTIONS = {"checkout_suggestion", "checkout_suggestion_beginner"}
+
+
+def template_digest(pair):
+    """Identify the instructions independently of IDs, metadata and rendered facts."""
+    text = json.dumps([pair["system"], pair["user"]], ensure_ascii=False, separators=(",", ":"))
+    return sha256(text.encode()).hexdigest()
+
+
 AUDIENCES = ["member", "shared", "recipient", "nonparticipant"]
 VARIABLES = {
     "member_full_name", "member_slack_id", "member_mention", "current_rank", "old_rank", "new_rank",
@@ -128,7 +137,7 @@ def validate_template(template, minimum=1):
             type(max_tokens) is not int or not 32 <= max_tokens <= 1024):
         raise ValueError("Use temperature 0–2 and 32–1,024 tokens")
     variations = template.get("variations")
-    maximum = 32 if template["type"] == "checkout_suggestion" else 20
+    maximum = 32 if template["type"] in SUGGESTIONS else 20
     if not isinstance(variations, list) or not minimum <= len(variations) <= maximum:
         raise ValueError(f"Provide {minimum}–{maximum} prompt variations")
     ids = set()

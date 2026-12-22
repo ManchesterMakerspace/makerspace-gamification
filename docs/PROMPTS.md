@@ -1,6 +1,6 @@
 # The Ledger prompt library
 
-[Checkout suggestions](CHECKOUT_SUGGESTIONS.md) use `checkout_suggestion.json`. Its eight starting pairs can expand to 32, including libraries of 25. Checkout templates can use `{first_name}`, `{join_date}`, `{continuous_membership_months}` and `{months_estimated}`. These private placeholders are unavailable to other message types. Public output is restricted to the verified sentence choices. Other prompt types retain their existing limits.
+[Checkout suggestions](CHECKOUT_SUGGESTIONS.md) use `checkout_suggestion.json` and `checkout_suggestion_beginner.json`. Each ships with 16 pairs and supports up to 32. Both receive verified action slots and broad interests. Python inserts screened names and dates. Legacy private placeholders receive no member data during generation. The published template hash stays excluded after history expiry or ID changes. An override with no eligible alternative uses fallback wording.
 
 The bot ships one JSON file in [`ledger/prompts`](../ledger/prompts) for every message type named by `TYPES` in `ledger/prompt_library.py`. The total is intentionally not fixed: inventory validation requires an exact filename/type match whenever sets are added or removed. Each variation pairs a `system` prompt with a `user` prompt and identifies its personality and attitude. The default voices are a measured archivist, a practical mentor, and a dry-witted grimoire. Sensitive messages such as opt-out confirmations and corrections stay sober in all three voices.
 
@@ -48,7 +48,7 @@ Use [`rank_up.json`](../ledger/prompts/rank_up.json) as a complete example. Ever
 - `schema_version: 1`, its exact message `type`, and a positive integer `version`. Increment `version` when publishing file edits.
 - `temperature` between 0 and 2 and `max_tokens` between 32 and 1,024.
 - An `audiences` object with `member`, `shared`, `recipient`, and `nonparticipant`. Each has a literal `audience_instruction` and a literal canned `fallback`. Defining an audience does not enable a new delivery route.
-- Between three and twenty `variations` for ordinary message types, or three to 32 for `checkout_suggestion`. Each needs a unique lowercase `id`, a descriptive `personality` and `attitude`, and nonblank `system` and `user` prompts. Express the desired voice in `system`; personality and attitude also appear in the composition audit.
+- Between three and twenty `variations` for ordinary message types, or three to 32 for either checkout suggestion pool. Each needs a unique lowercase `id`, a descriptive `personality` and `attitude`, and nonblank `system` and `user` prompts. Express the desired voice in `system`; personality and attitude also appear in the composition audit.
 
 For example, this is **one entry** in the variations array, not a complete file:
 

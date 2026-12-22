@@ -15,7 +15,7 @@ from weakref import WeakKeyDictionary
 from . import llm_metrics
 from .storage import now
 from .prompt_matrix import PromptMatrix
-from .prompt_library import (AUDIENCES, METRICS, TYPES, library_template, normalize_template, render,
+from .prompt_library import (AUDIENCES, METRICS, TYPES, library_template, normalize_template, render, template_digest,
                              validate_template, variables_for)
 
 DEFAULT_MODEL = "nvidia/Qwen3.8-27B-NVFP4"
@@ -294,7 +294,7 @@ class Composer:
         template = store.get("ledger_message_templates", head["version"]) if head else default_template(kind, audience)
         return normalize_template(template)
 
-    def reserve(self, store, kind, audience, scope, *, profile=None, template_override=None):
+    def reserve(self, store, kind, audience, scope, *, profile=None, template_override=None, previous=None):
         """Call inside the delivery job's transaction; never perform generation here."""
         template = template_override or self.template(kind, audience, store)
         stamp = now()
@@ -312,9 +312,21 @@ class Composer:
         recent = history.get("recent", [])[:PROMPT_RECENT_COUNT]
         if history.get("expires_at") and history["expires_at"] <= stamp:
             recent = []
+        pool = template["variations"]
+        if previous:
+            fingerprint = previous.get("template_sha256")
+            if fingerprint:
+                pool = [v for v in pool if template_digest(v) != fingerprint]
+            else:
+                pool = [v for v in pool if v["id"] != previous.get("variation")]
+            if not pool:
+                # A one-style custom override cannot satisfy rotation. Never send
+                # the excluded pair, even if it was republished under a new ID.
+                template["library_error"] = True
+                return selection
         blocked = recent[:]
         while True:
-            candidates = [v for v in template["variations"] if v["id"] not in blocked]
+            candidates = [v for v in pool if v["id"] not in blocked]
             if candidates:
                 break
             # Small/custom sets relax the oldest exclusion first, keeping the

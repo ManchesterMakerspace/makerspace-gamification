@@ -48,7 +48,7 @@ def test_saved_suggestion_matches_host_record_and_recheck_does_not_replace_it(en
     monkeypatch.setattr(suggestions.candidates, "feed", lambda *_: [])
     src.data["tools"] = []
     w = worker(env)
-    content = json.dumps([g[0] for g in sentences([])])
+    content = json.dumps(["You could [[1]].", "You might also [[2]]."])
     with server(response(content)) as (api, calls):
         composer.api = api
         suggestions.request(ledger, MEMBER, "U1", "ask")
@@ -59,7 +59,7 @@ def test_saved_suggestion_matches_host_record_and_recheck_does_not_replace_it(en
         one(w, "suggestion_generate")
         assert len(calls) == 1 and store.get(suggestions.COLLECTION, MEMBER)["generation"] == saved
     text = next(tmp_path.glob("*.jsonl")).read_text()
-    assert all(x not in text for x in ("secret", "Maker1", MEMBER, "U1", "sentence_groups", sentences([])[0][0]))
+    assert all(x not in text for x in ("secret", "Maker1", MEMBER, "U1", "actions", "ask a shop approver", sentences([])[0][0]))
     entry = json.loads(text)
     assert saved["llm_calls"] == [entry]
     assert entry["operation"] == "checkout_suggestion" and entry["model"] == "test-model"

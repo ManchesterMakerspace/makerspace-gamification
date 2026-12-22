@@ -109,10 +109,10 @@ def test_nightly_facilities_suggestion_rechecks_attendance_tickets_and_the_next_
     assert {q["name"] for q in queries} == {"101", "intro"}
     assert all(q["max_days"] > 45 and q["min_tickets_remaining"] == 2 for q in queries)
 
-    # The model can pick any supplied wording. Both forms must carry the scarcity notice.
+    # Python inserts the scarcity notice even with model-authored invitations.
     def choose(messages, *args, **kwargs):
-        groups = json.loads(messages[1]["content"].splitlines()[-1])["sentence_groups"]
-        return json.dumps([g[-1] for g in groups])
+        slots = json.loads(messages[1]["content"].splitlines()[-1])["actions"]
+        return json.dumps([f"You could {key}." for key in slots])
     api.complete.side_effect = choose
     intro["tickets_remaining"] = 2
     scarce = refresh("two")
@@ -150,7 +150,7 @@ def test_generation_rechecks_the_48_hour_cutoff_with_cached_inventory(env, monke
     listings = [listing("Intro to Wood 101", starts, 2), listing("Wood 201", starts + timedelta(days=1), 6),
                 listing("Wood 1010", starts + timedelta(days=2), 4) | {"summary": "Woodworking class"}]
     if not introductory:
-        src.data["tool_checkouts"] = [checkout(500, 321, at)]
+        src.data["tool_checkouts"] = [checkout(500+i, k, at) for i, k in enumerate((321, 331, 341))]
     monkeypatch.setattr(s, "now", lambda: at)
     calls = []
     def public(params):
@@ -161,8 +161,10 @@ def test_generation_rechecks_the_48_hour_cutoff_with_cached_inventory(env, monke
     one(w, "suggestion_generate")
     saved = store.get(s.COLLECTION, MEMBER)
     assert "Intro to Wood 101" in saved["paragraph"]
+    selected = next(o for o in saved["recommendations"] if o["kind"] == "class")
+    assert selected["starts_at"] == starts.isoformat()
+    assert saved["expiration"] == starts - timedelta(hours=8)
     if introductory:
-        assert saved["expiration"] == starts
         assert all("selling out fast" in sentence for sentence in sentences(saved["recommendations"])[0])
     else:
         assert calls[0]["max_days"] == 31
@@ -177,6 +179,42 @@ def test_generation_rechecks_the_48_hour_cutoff_with_cached_inventory(env, monke
     assert "Wood 1010" not in refreshed["paragraph"]
     assert ("Wood 201" in refreshed["paragraph"]) == (not introductory)
     assert len(calls) == (2 if introductory else 1)
+
+
+def test_class_expiration_respects_default_other_deadlines_and_daylight_saving():
+    at = datetime(2026, 3, 5, 15, tzinfo=timezone.utc)
+    default = at + timedelta(days=7)
+    # Spring forward in Manchester. Eight elapsed hours crosses the offset change.
+    course = {"kind": "class", "date": "2026-03-08", "starts_at": "2026-03-08T09:30:00-04:00"}
+    cutoff = datetime(2026, 3, 8, 5, 30, tzinfo=timezone.utc)
+    assert c.expiration([course], at) == cutoff
+    event = {"kind": "volunteer", "date": "2026-03-08"}
+    assert c.expiration([course, event], at) == cutoff - timedelta(minutes=30)
+    for delta in (timedelta(), timedelta(hours=1), timedelta(days=1)):
+        later = default + delta
+        assert c.expiration([dict(course, date=later.date().isoformat(), starts_at=later.isoformat())], at) == default
+
+
+def test_recheck_shortens_existing_class_expiration_without_regenerating(env, monkeypatch):
+    ledger, store, _, _, api, _ = env
+    w = worker(env)
+    at = now()
+    start = at + timedelta(days=4)
+    monkeypatch.setattr(c, "public_events", lambda params: [listing("Sewing 101", start, 5)])
+    s.request(ledger, MEMBER, "U1", "first")
+    one(w, "suggestion_generate")
+    original = store.get(s.COLLECTION, MEMBER)
+    store.put(s.COLLECTION, dict(original, expiration=start))
+    s.request(ledger, MEMBER, "U1", "check")
+    one(w, "suggestion_generate")
+    checked = store.get(s.COLLECTION, MEMBER)
+    assert checked["expiration"] == start - timedelta(hours=8)
+    assert checked["revision"] == original["revision"] and api.complete.call_count == 1
+    # A recheck a day later does not move the original seven-day boundary.
+    later = at + timedelta(days=7, hours=1)
+    row = {"generated_at": at, "expiration": at + timedelta(days=7)}
+    options = [{"kind": "class", "starts_at": later.isoformat()}]
+    assert s.paragraph_expiration(row, options, at + timedelta(days=1), False) == row["expiration"]
 
 
 @pytest.mark.parametrize("working_title", ["101", "intro"])

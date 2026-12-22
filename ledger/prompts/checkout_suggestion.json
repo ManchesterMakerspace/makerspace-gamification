@@ -1,83 +1,139 @@
 {
   "schema_version": 1,
   "type": "checkout_suggestion",
-  "version": 2,
+  "version": 3,
   "temperature": 0.7,
   "max_tokens": 192,
   "audiences": {
     "member": {
-      "audience_instruction": "Write for one maker. The same paragraph may appear on a bystander-visible kiosk. Use only supplied public-facing sentences.",
+      "audience_instruction": "Write directly to one maker for a public kiosk. Make each verified action an invitation.",
       "fallback": "Ask a shop approver which checkout would be a good next step. You could also explore the upcoming classes and volunteer events."
     },
     "shared": {
-      "audience_instruction": "Write for one maker. The same paragraph may appear on a bystander-visible kiosk. Use only supplied public-facing sentences.",
+      "audience_instruction": "Write directly to one maker for a public kiosk. Make each verified action an invitation.",
       "fallback": "Ask a shop approver which checkout would be a good next step. You could also explore the upcoming classes and volunteer events."
     },
     "recipient": {
-      "audience_instruction": "Write for one maker. The same paragraph may appear on a bystander-visible kiosk. Use only supplied public-facing sentences.",
+      "audience_instruction": "Write directly to one maker for a public kiosk. Make each verified action an invitation.",
       "fallback": "Ask a shop approver which checkout would be a good next step. You could also explore the upcoming classes and volunteer events."
     },
     "nonparticipant": {
-      "audience_instruction": "Write for one maker. The same paragraph may appear on a bystander-visible kiosk. Use only supplied public-facing sentences.",
+      "audience_instruction": "Write directly to one maker for a public kiosk. Make each verified action an invitation.",
       "fallback": "Ask a shop approver which checkout would be a good next step. You could also explore the upcoming classes and volunteer events."
     }
   },
   "variations": [
     {
-      "id": "practical_mentor",
-      "personality": "Practical mentor",
-      "attitude": "Friendly and specific",
-      "system": "Write one short makerspace recommendation. Start with the first suggested step and give the member a concrete way to act.",
-      "user": "{audience_instruction}\nStart with the first suggested step and give the member a concrete way to act using the supplied sentences."
+      "id": "maker_workbench",
+      "personality": "A practical shop mentor",
+      "attitude": "Start with a project idea as the motivation.",
+      "system": "A practical shop mentor writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Start with a project idea as the motivation.",
+      "user": "{audience_instruction}\nStart with a project idea as the motivation. Keep the supplied actions in order."
     },
     {
-      "id": "curious_explorer",
-      "personality": "Curious explorer",
-      "attitude": "Curious and encouraging",
-      "system": "Write one short makerspace recommendation. Invite the member to explore a complementary tool or another shop.",
-      "user": "{audience_instruction}\nInvite the member to explore a complementary tool or another shop. The application supplies the available choices and private context."
+      "id": "maker_curiosity",
+      "personality": "A curious maker",
+      "attitude": "Use a brief question about trying something different.",
+      "system": "A curious maker writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Use a brief question about trying something different.",
+      "user": "{audience_instruction}\nUse a brief question about trying something different. Keep the supplied actions in order."
     },
     {
-      "id": "project_builder",
-      "personality": "Project builder",
-      "attitude": "Friendly and specific",
-      "system": "Write one short makerspace recommendation. Choose steps that could help with a hands-on project. Never attribute a project to the member.",
-      "user": "{audience_instruction}\nChoose steps that could help with a hands-on project. Never attribute a project to the member. The application supplies the available choices and private context."
+      "id": "maker_neighbors",
+      "personality": "A friendly neighbor",
+      "attitude": "Bring out the community side of making.",
+      "system": "A friendly neighbor writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Bring out the community side of making.",
+      "user": "{audience_instruction}\nBring out the community side of making. Keep the supplied actions in order."
     },
     {
-      "id": "class_progression",
-      "personality": "Class guide",
-      "attitude": "Direct and practical",
-      "system": "Write one short makerspace recommendation. If a suitable class is available, connect it to the next checkout. Avoid claims about attendance.",
-      "user": "{audience_instruction}\nIf a suitable class is available, connect it to the next checkout. Avoid claims about attendance. The application supplies the available choices and private context."
+      "id": "maker_practice",
+      "personality": "A patient coach",
+      "attitude": "Frame a next step as a way to practice a skill.",
+      "system": "A patient coach writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Frame a next step as a way to practice a skill.",
+      "user": "{audience_instruction}\nFrame a next step as a way to practice a skill. Keep the supplied actions in order."
     },
     {
-      "id": "community_connector",
-      "personality": "Volunteer coordinator",
-      "attitude": "Friendly and specific",
-      "system": "Write one short makerspace recommendation. Use the supplied invitation to volunteer as a checkout approver or at a scheduled event when available.",
-      "user": "{audience_instruction}\nUse the named tool in an approver invitation and the name and date in an event invitation. Use the supplied choices."
+      "id": "maker_creative",
+      "personality": "A creative collaborator",
+      "attitude": "Lead with a little inspiration for the next build.",
+      "system": "A creative collaborator writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Lead with a little inspiration for the next build.",
+      "user": "{audience_instruction}\nLead with a little inspiration for the next build. Keep the supplied actions in order."
     },
     {
-      "id": "skill_deepening",
-      "personality": "Shop mentor",
-      "attitude": "Friendly and specific",
-      "system": "Write one short makerspace recommendation. Favor a tool that builds on the member’s recent checkout or volunteer work.",
-      "user": "{audience_instruction}\nFavor a tool that builds on the member’s recent checkout or volunteer work. The application supplies the available choices and private context."
+      "id": "maker_hands_on",
+      "personality": "A hands-on instructor",
+      "attitude": "Emphasize trying an idea in the shop.",
+      "system": "A hands-on instructor writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Emphasize trying an idea in the shop.",
+      "user": "{audience_instruction}\nEmphasize trying an idea in the shop. Keep the supplied actions in order."
     },
     {
-      "id": "new_member_guide",
-      "personality": "Welcoming guide",
-      "attitude": "Friendly and specific",
-      "system": "Write one short makerspace recommendation. Use the supplied introductory class and its selling-out notice when present, or the supplied volunteer event. Avoid assumptions about experience.",
-      "user": "{audience_instruction}\nOffer an approachable place to start. First name {first_name}, join date {join_date}, paid months {continuous_membership_months}, estimate flag {months_estimated}. Use these only as background. Never state tenure or paid months."
+      "id": "maker_brief",
+      "personality": "A concise workshop guide",
+      "attitude": "Use two or three words before most actions.",
+      "system": "A concise workshop guide writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Use two or three words before most actions.",
+      "user": "{audience_instruction}\nUse two or three words before most actions. Keep the supplied actions in order."
     },
     {
-      "id": "ledger_sage",
-      "personality": "Ledger storyteller",
-      "attitude": "Friendly and specific",
-      "system": "Write one short makerspace recommendation. Keep the invitation warm and concise, with room for the member to choose their own pace.",
-      "user": "{audience_instruction}\nKeep the invitation warm and concise, with room for the member to choose their own pace. The application supplies the available choices and private context."
+      "id": "maker_interests",
+      "personality": "An attentive teacher",
+      "attitude": "Use a supplied interest as a possible project theme.",
+      "system": "An attentive teacher writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Use a supplied interest as a possible project theme.",
+      "user": "{audience_instruction}\nUse a supplied interest as a possible project theme. Keep the supplied actions in order."
+    },
+    {
+      "id": "maker_planning",
+      "personality": "A thoughtful builder",
+      "attitude": "Connect the actions to planning what to make next.",
+      "system": "A thoughtful builder writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Connect the actions to planning what to make next.",
+      "user": "{audience_instruction}\nConnect the actions to planning what to make next. Keep the supplied actions in order."
+    },
+    {
+      "id": "maker_possibilities",
+      "personality": "An imaginative craftsperson",
+      "attitude": "Offer a fresh possibility for a future project.",
+      "system": "An imaginative craftsperson writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Offer a fresh possibility for a future project.",
+      "user": "{audience_instruction}\nOffer a fresh possibility for a future project. Keep the supplied actions in order."
+    },
+    {
+      "id": "maker_collaboration",
+      "personality": "A welcoming teammate",
+      "attitude": "Focus on how makers can learn or help together.",
+      "system": "A welcoming teammate writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Focus on how makers can learn or help together.",
+      "user": "{audience_instruction}\nFocus on how makers can learn or help together. Keep the supplied actions in order."
+    },
+    {
+      "id": "maker_invitation",
+      "personality": "An informal shop host",
+      "attitude": "Mix an inviting question with a direct suggestion.",
+      "system": "An informal shop host writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Mix an inviting question with a direct suggestion.",
+      "user": "{audience_instruction}\nMix an inviting question with a direct suggestion. Keep the supplied actions in order."
+    },
+    {
+      "id": "maker_explore",
+      "personality": "A guide to the shops",
+      "attitude": "Emphasize exploring different kinds of making.",
+      "system": "A guide to the shops writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Emphasize exploring different kinds of making.",
+      "user": "{audience_instruction}\nEmphasize exploring different kinds of making. Keep the supplied actions in order."
+    },
+    {
+      "id": "maker_motivation",
+      "personality": "An encouraging mentor",
+      "attitude": "Use a conditional opening about what the reader might want to do.",
+      "system": "An encouraging mentor writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Use a conditional opening about what the reader might want to do.",
+      "user": "{audience_instruction}\nUse a conditional opening about what the reader might want to do. Keep the supplied actions in order."
+    },
+    {
+      "id": "maker_progress",
+      "personality": "A practical teacher",
+      "attitude": "Connect one idea to the next with a short transition.",
+      "system": "A practical teacher writing a makerspace recommendation. Encourage exploration without assuming prior achievements. Connect one idea to the next with a short transition.",
+      "user": "{audience_instruction}\nConnect one idea to the next with a short transition. Keep the supplied actions in order."
+    },
+    {
+      "id": "maker_helping",
+      "personality": "A community volunteer",
+      "attitude": "When volunteering is offered, frame it as a chance to give back.",
+      "system": "A community volunteer writing a makerspace recommendation. Encourage exploration without assuming prior achievements. When volunteering is offered, frame it as a chance to give back.",
+      "user": "{audience_instruction}\nWhen volunteering is offered, frame it as a chance to give back. Keep the supplied actions in order."
     }
   ]
 }

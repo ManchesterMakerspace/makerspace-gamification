@@ -17,6 +17,7 @@ UTC = timezone.utc
 FEED = "https://members.manchestermakerspace.org/eventbrite/events.json"
 MIN_CLASS_TICKETS = 2
 MIN_CLASS_NOTICE = timedelta(hours=48)
+CLASS_EXPIRATION_LEAD = timedelta(hours=8)
 PAGE = 100
 LOG = logging.getLogger(__name__)
 INTRO_TITLE = re.compile(r"(?<!\d)101(?!\d)|intro", re.I)
@@ -151,7 +152,7 @@ def attendance(src, member, at):
     ids = {}
     for row in pages(src, "eventbrite_attendees", query):
         status = str(row.get("status") or "").casefold()
-        if re.search(r"cancel|refund|not attending|deleted|void|unpaid", status):
+        if re.search(r"cancel|refund|not attending|deleted|void|unpaid|invalid", status):
             continue
         if not row.get("event_id") or not row.get("organization_id"):
             raise ValueError("Unresolved attendee record")
@@ -164,11 +165,15 @@ def attendance(src, member, at):
             found = set()
             for event in pages(src, "eventbrite_events", {"organization_id": org, "eventbrite_id": {"$in": batch}}):
                 found.add(event["eventbrite_id"])
-                if event.get("invalidated_at") or event.get("status") in ("canceled", "cancelled", "deleted", "draft"):
+                if event.get("invalidated_at") or str(event.get("status")).casefold() in ("canceled", "cancelled", "deleted", "draft"):
                     continue
                 if not isinstance(event.get("starts_at"), datetime) or not event.get("name"):
                     raise ValueError("Incomplete class history")
-                (past if (event.get("ends_at") or event["starts_at"]) <= at else booked).add(event["name"])
+                name = event["name"]
+                description = name + " " + str(event.get("summary") or "")[:400]
+                if "open house" in name.casefold() or not (INTRO_TITLE.search(description) or CLASS_WORDS.search(description)):
+                    continue
+                (past if (event.get("ends_at") or event["starts_at"]) <= at else booked).add(name)
             if set(batch) != found:
                 raise ValueError("Missing class history")
     return past, booked
@@ -223,16 +228,23 @@ def approver_choice(src, member, held, tools, catalog):
     return {"kind": "approver", "id": key, "name": label(tools[key]["name"])}
 
 
-def class_choice(src, member, classes, at, words, introductory, stats):
-    if not classes:
-        return None
+def class_history(src, member, at, stats):
     try:
-        past, booked = attendance(src, member, at)
+        return attendance(src, member, at)
     except ConnectionFailure:
         raise  # Back off instead of treating an outage as a change in recommendations.
     except (PyMongoError, ValueError, TypeError):
         stats["class_history_unavailable"] = 1
         return None
+
+
+def class_choice(src, member, classes, at, words, introductory, stats, history=None):
+    if not classes or stats.get("class_history_unavailable"):
+        return None
+    history = history or class_history(src, member, at, stats)
+    if history is None:
+        return None
+    past, booked = history
     eligible = []
     for c in classes:
         # A cached listing can cross the 48-hour cutoff between paragraph generations.
@@ -243,8 +255,8 @@ def class_choice(src, member, classes, at, words, introductory, stats):
             stats["repeat_or_booked"] += 1
             continue
         option = {k: c[k] for k in ("kind", "id", "name", "date")}
+        option["starts_at"] = start.isoformat()
         if introductory:
-            option["starts_at"] = c["starts_at"]
             if c["tickets_remaining"] == 2:
                 option["selling_fast"] = True
             rank = (start, c["id"])
@@ -257,7 +269,63 @@ def class_choice(src, member, classes, at, words, introductory, stats):
     return min(eligible, key=lambda item: item[0])[1] if eligible else None
 
 
-def choices(src, member, rows, anchor_ids, classes, at, interests=()):
+TOPICS = {
+    "woodworking": "wood woodworking woodturning joinery carpentry saw bandsaw planer sanding carving",
+    "electronics": "electronics electronic soldering circuits arduino robotics",
+    "sewing": "sewing textiles fabric quilting embroidery stitching",
+    "metalworking": "metal metalworking welding machining mill milling",
+    "digital fabrication": "printing printer printers laser cnc fabrication",
+    "ceramics": "pottery ceramics clay kiln",
+}
+
+
+def task_title(value):
+    name = label(value)
+    if re.search(r"[@\[\]]|\b(?:ignore|instructions?|prompt|system message|contact|email|call|www\.)\b|[.!?](?:\s|$)", name, re.I):
+        return ""
+    return name
+
+
+def eligible_tasks(src, member, shops, held, today, words):
+    """Mirror Rails claimable parents, weekday/cooldown, reusable and ticket checks."""
+    claimed = {sid(r.get("parent_task_id")) for r in pages(src, "volunteer_tasks", {
+        "claimed_by_id": object_id(member), "parent_task_id": {"$ne": None},
+        "status": {"$in": ["claimed", "pending", "completed"]}})}
+    weekday = today.isoweekday() % 7
+    weekdays = {None, weekday}
+    if weekday in (0, 1):
+        weekdays.add(7)
+    query = {"parent_task_id": None, "status": {"$in": ["available", "reusable", "repeatable", "recurring"]}}
+    candidates = []
+    tickets = set()
+    for row in pages(src, "volunteer_tasks", query):
+        name, shop, key = task_title(row.get("title")), sid(row.get("shop_id")), sid(row["_id"])
+        needs = set(map(str, row.get("prerequisite_tool_ids") or []))
+        if not name or (shop and shop not in shops) or not needs <= held:
+            continue
+        if row["status"] == "reusable" and key in claimed:
+            continue
+        if row["status"] != "available" and row.get("day_of_week") not in weekdays:
+            continue
+        if row["status"] == "recurring" and row.get("next_available") is not None:
+            available = local_day(row["next_available"])
+            if not available or available > today:
+                continue
+        ticket = object_id(row.get("ticket_id"))
+        if ticket is not None:
+            tickets.add(ticket)
+        rank = (-bool(needs), -len(terms(name) & words), name.casefold(), key)
+        candidates.append((rank, {"kind": "task", "id": key, "name": name}, ticket))
+    # Resolve repair bounties in pages, including both numeric and BSON ticket IDs.
+    eligible = {None}
+    keys = list(tickets)
+    for offset in range(0, len(keys), PAGE):
+        query = {"_id": {"$in": keys[offset:offset + PAGE]}, "status": {"$in": ["open", "in_progress", "waiting_for_parts"]}}
+        eligible.update(r["_id"] for r in pages(src, "fix_tickets", query) if sid(r.get("reporter_id")) != member)
+    return sorted((rank, option) for rank, option, ticket in candidates if ticket in eligible)
+
+
+def choices(src, member, rows, anchor_ids, classes, at, interests=(), *, topics=None):
     """Rank verified options. A class loader can defer the public feed query until checkout scope is known."""
     today = at.astimezone(EASTERN).date()
     shop_rows = list(pages(src, "shops", {}))
@@ -265,7 +333,7 @@ def choices(src, member, rows, anchor_ids, classes, at, interests=()):
     catalog = {sid(r["_id"]): r for r in pages(src, "tools", {})}
     tools = {key: r for key, r in catalog.items() if not r.get("disabled") and not r.get("out_of_service")
              and sid(r.get("shop_id")) in shops and label(r.get("name"))}
-    held = {sid(r.get("tool_id")) for r in rows if valid(r, today)}
+    held = {sid(r["tool_id"]) for r in rows if r.get("tool_id") and valid(r, today)}
     facilities = facilities_shop_id(shop_rows)
     introductory = not held or (facilities is not None and
                                 all(sid(catalog.get(key, {}).get("shop_id")) == facilities for key in held))
@@ -296,34 +364,53 @@ def choices(src, member, rows, anchor_ids, classes, at, interests=()):
         words.update(terms(tools[t]["name"]))
         words.update(terms(shops[sid(tools[t]["shop_id"])]))
     stats = {"eligible_tools": 0, "repeat_or_booked": 0, "progressions": 0, "class_history_unavailable": 0}
-    chosen_class = class_choice(src, member, classes, at, words, True, stats) if introductory else None
+    history = class_history(src, member, at, stats)
+    beginner = stats["low_experience"] = len(held) < 3 and history is not None and not history[0]
+    if history:
+        for title in history[0]:
+            words.update(terms(title))
+    chosen_class = class_choice(src, member, classes, at, words, True, stats, history) if introductory else None
     dates = {"$gt": datetime.combine(today, time.min, UTC)}
     if not introductory:
         dates["$lte"] = datetime.combine(today + timedelta(days=31), time.min, UTC)
     events_open = [] if chosen_class else list(pages(src, "volunteer_events", {"status": "open",
         "attendee_ids": {"$nin": [object_id(member), member]}, "event_date": dates}))
     if callable(interests):
-        relevant = terms("woodworking welding electronics sewing pottery metalworking printing laser cutting carving sanding lathe CNC")
+        relevant = terms(" ".join(TOPICS.values()) + " cutting lathe")
         for name in list(shops.values()) + [t["name"] for t in tools.values()] + [r["name"] for r in classes] + [label(r.get("title")) for r in events_open]:
             relevant.update(terms(name))
         interests = interests(relevant | words)
     for excerpt in interests:
         words.update(terms(excerpt))
+    if topics is not None:
+        topics.extend(topic for topic, keywords in TOPICS.items() if words.intersection(keywords.split()))
     ranked = []
     for key, tool in tools.items():
         prereq = set(map(str, tool.get("prerequisite_ids") or []))
         if key in held | revoked | requested or tool.get("open") or not prereq <= held:
             continue
         shop = sid(tool["shop_id"])
-        ranked.append(((-bool(prereq & anchors), -(shop in anchor_shops), -(shop in volunteer_shops),
+        ranked.append(((-bool(prereq) if beginner else 0, -bool(prereq & anchors), -(shop in anchor_shops), -(shop in volunteer_shops),
                         -len(terms(tool["name"] + " " + shops[shop]) & words), tool["name"].casefold(), key),
                        {"kind": "tool", "id": key, "name": label(tool["name"])}))
-    approver = approver_choice(src, member, held, tools, catalog)
-    priority = [approver] if approver else []
-    tool_options = [v for _, v in sorted(ranked)[:2 - len(priority)]]
     stats["eligible_tools"] = len(ranked)
+    if beginner:
+        tasks = eligible_tasks(src, member, shops, held, today, words)
+        best = sorted(ranked)[:1] + tasks[:1]
+        matching = [opt for rank, opt in best if rank[0]]
+        if matching:
+            return matching, stats
+        if len(best) == 2:
+            return [opt for _, opt in best], stats
+        # One or both fallback categories missing. Keep introductory opportunities.
+        tool_options = [opt for _, opt in best]
+        priority = []
+    else:
+        approver = approver_choice(src, member, held, tools, catalog)
+        priority = [approver] if approver else []
+        tool_options = [v for _, v in sorted(ranked)[:2 - len(priority)]]
     if not introductory:
-        chosen_class = class_choice(src, member, classes, at, words, False, stats)
+        chosen_class = class_choice(src, member, classes, at, words, False, stats, history)
     opportunities = [chosen_class] if chosen_class else []
     events = []
     for r in events_open:
@@ -343,10 +430,16 @@ def choices(src, member, rows, anchor_ids, classes, at, interests=()):
 
 
 def expiration(options, at):
-    deadlines = [at + timedelta(days=7)]
+    default = at + timedelta(days=7)
+    deadlines = [default]
     for opt in options:
-        if "starts_at" in opt:
-            deadlines.append(datetime.fromisoformat(opt["starts_at"]))
+        if opt["kind"] == "task":
+            tomorrow = at.astimezone(EASTERN).date() + timedelta(days=1)
+            deadlines.append(datetime.combine(tomorrow, time.min, EASTERN).astimezone(UTC))
+        elif opt["kind"] == "class" and "starts_at" in opt:
+            start = datetime.fromisoformat(opt["starts_at"]).astimezone(UTC)
+            if start < default:
+                deadlines.append(start - CLASS_EXPIRATION_LEAD)
         elif "date" in opt:
             deadlines.append(datetime.combine(date.fromisoformat(opt["date"]), time.min, EASTERN).astimezone(UTC))
     return min(deadlines)

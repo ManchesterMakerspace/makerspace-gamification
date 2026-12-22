@@ -48,6 +48,56 @@ def setup(env, tmp_path):
     return ledger, store, api, slack, runtime, worker, pipeline, job, member
 
 
+def completed_claim(index, parent, title):
+    return dict(_id=oid(1000+index), parent_task_id=oid(parent) if parent else None, title=title,
+                status="completed", claimed_by_id=oid(1), claimed_at=now()-timedelta(days=index),
+                completed_at=now()+timedelta(days=index))
+
+
+def test_avatar_tasks_use_claim_time_then_frequency(env):
+    src = env[2]
+    member = str(oid(1))
+    rows = src.data["volunteer_tasks"] = [
+        dict(completed_claim(0, 710, "Other member"), claimed_by_id=oid(2)),
+        dict(completed_claim(1, 711, "Awaiting approval"), status="pending"),
+        completed_claim(2, None, "Email someone@example.com"),
+    ]
+    assert avatars.completed_tasks(src, member) == []
+    rows.extend([completed_claim(3, None, "Sort lumber"), completed_claim(4, 713, "Stock shelves")])
+    assert avatars.completed_tasks(src, member) == ["Sort lumber", "Stock shelves"]
+    rows.append(completed_claim(5, 713, "Stock shelves"))
+    assert avatars.completed_tasks(src, member) == ["Stock shelves", "Sort lumber"]
+
+
+def test_avatar_saves_tied_leader_through_trimming_and_retry(setup, monkeypatch):
+    ledger, store, api, _, _, worker, pipeline, job, _ = setup
+    rows = ledger.sources.data["volunteer_tasks"] = []
+    for parent, title, count in [(711, "Stock shelves", 8), (712, "Sort lumber", 8), (713, "Sweep floor", 2)]:
+        for _ in range(count):
+            rows.append(completed_claim(len(rows), parent, title))
+
+    def pick(leaders):
+        assert set(leaders) == {str(oid(711)), str(oid(712))}
+        return str(oid(712))
+
+    monkeypatch.setattr(avatars.secrets, "choice", pick)
+    api.tokenize.side_effect = lambda messages: 12000 if "Stock shelves" in messages[-1]["content"] else 500
+    api.complete_with_usage.side_effect = TimeoutError()
+    with pytest.raises(TimeoutError):
+        pipeline.generate(job)
+    messages = api.complete_with_usage.call_args.args[0]
+    assert "first completed volunteer task" in messages[0]["content"]
+    assert "Sort lumber" in messages[1]["content"] and "Stock shelves" not in messages[1]["content"]
+    reserved = store.get("ledger_avatars", "job:" + job["_id"])
+    assert reserved["context"]["completed_volunteer_tasks"] == ["Sort lumber"]
+    rows.clear()
+    worker.finish("ledger_outbox", job, "pending")
+    api.complete_with_usage.side_effect = None
+    retry = store.claim("ledger_outbox", kinds=["avatar_generate"])
+    pipeline.generate(retry)
+    assert api.complete_with_usage.call_count == 2 and api.complete_with_usage.call_args.args[0] == messages
+
+
 def test_exact_jpg_pair_and_transparency():
     pair = avatars.jpg_pair(image_bytes())
     for key, size in (("avatar", 1254), ("avatar512", 512)):

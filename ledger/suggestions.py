@@ -3,6 +3,7 @@ from datetime import datetime, time, timedelta
 import json
 import logging
 import os
+import random
 import time as monotonic_time
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -16,7 +17,9 @@ from .result_summaries import SummaryBusy
 from .storage import enqueue, now
 from . import suggestion_candidates as candidates
 from . import suggestion_history as history
-from .suggestion_text import compose, digest, member_context
+from . import suggestion_queue
+from .suggestion_queue import queue
+from .suggestion_text import compose, digest, member_context, sentences
 
 COLLECTION = "ledger_checkout_suggestions"
 KINDS = ["suggestion_scan", "suggestion_generate", "suggestion_render", "suggestion_delivery",
@@ -31,10 +34,6 @@ def enabled():
 
 def paused(store):
     return bool((store.get("ledger_catalog", "control") or {}).get("paused"))
-
-
-def queue(store, kind, member, key, **fields):
-    enqueue(store, "ledger_outbox", f"{kind}:{member}:{key}", kind, {"member_id": member, **fields})
 
 
 def backfill(ledger, run_id):
@@ -110,6 +109,9 @@ def _recover_scan(s, state, clock):
 def schedule(ledger, clock):
     if not enabled() or paused(ledger.store):
         return
+    upgraded = suggestion_queue.consolidate(ledger.store, clock)
+    if upgraded:
+        LOG.info("Consolidated %d legacy suggestion jobs", upgraded)
     local = clock.astimezone(candidates.EASTERN)
     hour = time.fromisoformat(os.environ.get("LEDGER_SUGGESTIONS_TIME", "00:00"))
     day = local.date() - timedelta(days=int(local.time() < hour))
@@ -239,23 +241,42 @@ def inspect_member(worker, member, row, clock, *, backfill=False):
         if not anchors and valid:
             recent = max(valid, key=lambda r: (str(r.get("checked_out_at", "")), str(r["_id"])))
             anchors = {str(recent["_id"])}
-    tool_ids = [r.get("tool_id") for r in valid if str(r["_id"]) in anchors]
     anchors = sorted(anchors)
-    names = [name for r in src.tools_by_id(tool_ids, ["name"]).values() if (name := candidates.label(r.get("name")))]
+    topics = []
     chat = []
     def interests(relevant):
         chat.extend(history.excerpts(worker, member, clock, relevant))
         return chat
     options, stats = candidates.choices(src, member, rows, anchors,
-                                       lambda introductory: available_classes(worker, clock, introductory), clock, interests)
-    return member_context(profile), anchors, names, options, stats, chat
+                                       lambda introductory: available_classes(worker, clock, introductory), clock, interests,
+                                       topics=topics)
+    return member_context(profile), anchors, topics, options, stats, chat
 
 
 def refresh_state(row, inspected, clock, *, force=False):
-    profile, anchors, _, options, _, chat = inspected
-    signature = digest(json.dumps([profile, anchors, options, bool(chat)], sort_keys=True))
-    changed = force or row.get("fingerprint") != signature or not row.get("paragraph") or row["expiration"] <= clock
-    return signature, changed
+    profile, anchors, topics, options, stats, chat = inspected
+    signature = digest(json.dumps([profile, anchors, options, bool(chat), stats["low_experience"], topics], sort_keys=True))
+    if force or not row.get("paragraph") or row["expiration"] <= clock:
+        return signature, True
+    if row.get("fingerprint") and "fingerprint_version" not in row and row.get("generation"):
+        # Old fingerprints included private membership dates and omitted topics.
+        # Compare the saved public inputs once, without fetching those dates again.
+        first = profile["first_name"]
+        # A nameless legacy paragraph began with one of the verified sentences.
+        openings = (first + ", ",) if first else tuple(line for group in sentences(options) for line in group)
+        same_name = row["paragraph"].startswith(openings)
+        if (same_name and row.get("checkout_ids") == anchors and row.get("recommendations") == options
+                and row.get("used_slack") == bool(chat)):
+            return signature, False
+    return signature, row.get("fingerprint") != signature
+
+
+def paragraph_expiration(row, options, clock, changed):
+    if changed:
+        return candidates.expiration(options, clock)
+    # Apply a shorter class deadline on recheck without extending a saved
+    # paragraph's original lifetime or consuming another generation slot.
+    return min(row["expiration"], candidates.expiration(options, row.get("generated_at", clock)))
 
 
 def work_lock(s, job, slot):
@@ -277,7 +298,7 @@ def work_lock(s, job, slot):
 def generate(worker, job):
     store, ledger = worker.store, worker.ledger
     member = job["payload"]["member_id"]
-    backfill = job["payload"].get("backfill", False)
+    backfill = suggestion_queue.forced(job)
     if backfill and (store.get("ledger_outbox", job["_id"]) or {}).get("backfill_applied"):
         return
     row = store.atomic(lambda s: work_lock(s, job, "generation_lock"))
@@ -286,7 +307,7 @@ def generate(worker, job):
     inspected = inspect_member(worker, member, row, clock, backfill=backfill)
     if not inspected:
         raise Denied("Ineligible for suggestions.")
-    profile, anchors, names, options, stats, chat = inspected
+    profile, anchors, topics, options, stats, chat = inspected
     signature, changed = refresh_state(row, inspected, clock, force=backfill)
     text, provenance = row.get("paragraph"), row.get("generation")
     if changed:
@@ -304,19 +325,24 @@ def generate(worker, job):
                                 attempts=max(0, live["attempts"] - 1))
                     live.pop("lease", None)
                     current.pop("generation_lock")
-                    s.put("ledger_outbox", live)
+                    suggestion_queue.finish(s, live)
                     s.put(COLLECTION, current)
                     return None, gate["next_at"]
                 next_at = stamp + GENERATION_INTERVAL
                 gate["next_at"] = next_at
                 s.put("ledger_catalog", gate)
-            saved = current.get("pending_prompt", {})
-            if saved.get("job") == job["_id"]:
+            kind = "checkout_suggestion_beginner" if stats["low_experience"] else "checkout_suggestion"
+            live = s.get("ledger_outbox", job["_id"])
+            saved = live.get("pending_prompt", {})
+            revision = current.get("revision", 0)
+            if saved.get("revision") == revision and saved.get("kind") == kind:
                 return saved["selection"], next_at
             audience = "member" if (ledger.participant(member) or {}).get("opted_in") else "nonparticipant"
-            selection = worker.composer.reserve(s, "checkout_suggestion", audience, "checkout-suggestions:" + member, profile="checkout_suggestion")
-            current["pending_prompt"] = {"job": job["_id"], "selection": selection}
-            s.put(COLLECTION, current)
+            selection = worker.composer.reserve(s, kind, audience, "checkout-suggestions:" + member,
+                                                profile="checkout_suggestion", previous=current.get("generation"))
+            selection["task_first"] = random.choice([True, False])
+            live["pending_prompt"] = {"revision": revision, "kind": kind, "selection": selection}
+            s.put("ledger_outbox", live)
             return selection, next_at
         selection, next_at = store.atomic(reserve)
         if next_at:
@@ -326,7 +352,7 @@ def generate(worker, job):
         if chat and (ledger.preference_profile(member).get("observation_generation", 0) != version or not history.history_allowed(ledger, member)):
             raise SummaryBusy()
         with capture("checkout_suggestion") as metrics:
-            text, provenance = compose(worker.composer, selection, profile, options, chat, names)
+            text, provenance = compose(worker.composer, selection, profile, options, topics)
         provenance.update(metrics.fields(accepted=provenance["outcome"] == "generated"))
     if not candidates.profile(ledger.sources, member, now()):
         raise Denied("Membership changed.")
@@ -339,11 +365,12 @@ def generate(worker, job):
             raise SummaryBusy()
         if chat and not history.history_allowed(d, member):
             raise SummaryBusy()
+        current["expiration"] = paragraph_expiration(current, options, clock, changed)
         if changed:
-            current.update(paragraph=text, expiration=candidates.expiration(options, clock), generated_at=clock,
-                           generation=provenance, recommendations=options, fingerprint=signature, content_hash=digest(text),
+            current.update(paragraph=text, generated_at=clock,
+                           generation=provenance, recommendations=options, content_hash=digest(text),
                            revision=current.get("revision", 0) + 1, used_slack=bool(chat))
-        current["checkout_ids"] = anchors
+        current.update(checkout_ids=anchors, fingerprint=signature, fingerprint_version=2)
         current["pending_ids"] = sorted(set(current.get("pending_ids", [])) - set(row.get("pending_ids", [])))
         current["checked_at"] = clock
         current.pop("pending_prompt", None)
@@ -352,10 +379,13 @@ def generate(worker, job):
         if dm.get("enabled") and dm.get("content_hash") != current["content_hash"]:
             queue(s, "suggestion_delivery", member, job["_id"], binding=dm["binding"], priority=True)
         s.put(COLLECTION, current)
-        if backfill:
+        if changed:
             # The lease may expire after this commit and before Worker.finish marks the job done.
             live = s.get("ledger_outbox", job["_id"])
-            live["backfill_applied"] = True
+            live.pop("pending_prompt", None)
+            if backfill:
+                live["backfill_applied"] = True
+                live["applied_revision"] = current["revision"]
             s.put("ledger_outbox", live)
     store.atomic(save)
     LOG.info("suggestion_refresh changed=%s outcome=%s stats=%s", changed, provenance["outcome"], stats)

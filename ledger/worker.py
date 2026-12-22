@@ -156,6 +156,9 @@ class Worker:
                                     payload[nested].pop(field, None)
                         current["payload"] = payload
                 s.put(collection, current)
+                if collection == "ledger_outbox" and current["kind"] in ("suggestion_generate", "suggestion_render"):
+                    from .suggestion_queue import finish
+                    finish(s, current)
                 if current.get("invitation_request") and status in ("failed", "cancelled", "done"):
                     result = "failed" if status == "failed" else "cancelled"
                     if current["invitation_request"]["outcome"] != "unconfirmed":

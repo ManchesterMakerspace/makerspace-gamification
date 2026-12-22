@@ -4,7 +4,7 @@
 every rank to contribute photos to the tool catalog. Deploy the portal
 import endpoint and configure the bot before enabling the schedule.
 
-The Ledger generates checkout suggestions after a qualifying checkout or a member request and rechecks existing suggestions nightly. Members can see their paragraph on WelcomePi or request updates by Slack DM. [Checkout suggestions](docs/CHECKOUT_SUGGESTIONS.md)
+The Ledger generates checkout suggestions after a qualifying checkout or a member request and rechecks existing suggestions nightly. Pending background requests share one refresh per member. Members with little recorded experience get suggestions for accessible tools and volunteer tasks. Members can see their paragraph on WelcomePi or request updates by Slack DM. [Checkout suggestions](docs/CHECKOUT_SUGGESTIONS.md)
 
 To regenerate suggestions for every paid-up member, run `ledger suggestions-backfill --run-id checkout-refresh-01`. Reuse the run ID to resume interrupted enrollment. The worker generates the paragraphs in the background. [Compose command and progress query](docs/CHECKOUT_SUGGESTIONS.md#regenerate-paragraphs-for-all-active-members)
 
