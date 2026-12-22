@@ -74,7 +74,8 @@ def test_backfill_includes_paid_up_members_and_reads_all_current_checkouts(env, 
 
     result = suggestions.backfill(ledger, "historical")
     assert result["queued"] == 2
-    for _ in range(result["queued"]):
+    for i in range(result["queued"]):
+        monkeypatch.setattr(suggestions, "now", lambda: stamp + timedelta(minutes=5 * i))
         one(suggestions_worker, "suggestion_generate")
 
     rows = {row["_id"]: row for row in store.select(suggestions.COLLECTION)}
@@ -102,7 +103,7 @@ def test_backfill_rechecks_eligibility_before_writing_a_paragraph(env, suggestio
 
 
 @pytest.mark.parametrize("subscribed", [True, False])
-def test_backfill_forces_one_revision_per_run_and_preserves_dm_receipt(env, suggestions_worker, subscribed):
+def test_backfill_forces_one_revision_per_run_and_preserves_dm_receipt(env, suggestions_worker, subscribed, monkeypatch):
     ledger, store, src, _, api, slack = env
     src.data["members"] = src.data["members"][:1]
     suggestions.request(ledger, MEMBER, "U1", "requested")
@@ -133,6 +134,8 @@ def test_backfill_forces_one_revision_per_run_and_preserves_dm_receipt(env, sugg
     assert suggestions.backfill(ledger, "winter") == summary
     assert store.claim("ledger_outbox", kinds=["suggestion_generate"]) is None
 
+    stamp = now() + timedelta(minutes=5)
+    monkeypatch.setattr(suggestions, "now", lambda: stamp)
     suggestions.backfill(ledger, "spring")
     one(suggestions_worker, "suggestion_generate")
     assert store.get(suggestions.COLLECTION, MEMBER)["revision"] == refreshed["revision"] + 1
@@ -152,7 +155,7 @@ def test_slow_backfill_cannot_overwrite_a_newer_refresh(env, suggestions_worker,
     def finish_newer_run(*args, **kwargs):
         api.complete.side_effect = None
         # While the first generation is in flight, its owner lock expires.
-        monkeypatch.setattr(suggestions, "now", lambda: slow_job["available_at"] + timedelta(seconds=1))
+        monkeypatch.setattr(suggestions, "now", lambda: slow_job["available_at"] + timedelta(minutes=5))
         member["firstname"] = "Sage"
         one(suggestions_worker, "suggestion_generate")
         return api.complete.return_value
@@ -164,6 +167,7 @@ def test_slow_backfill_cannot_overwrite_a_newer_refresh(env, suggestions_worker,
     assert saved["revision"] == 1 and saved["paragraph"].startswith("Sage,")
 
     suggestions_worker.finish("ledger_outbox", slow_job, "pending")
+    monkeypatch.setattr(suggestions, "now", lambda: slow_job["available_at"] + timedelta(minutes=10))
     one(suggestions_worker, "suggestion_generate")
     saved = store.get(suggestions.COLLECTION, MEMBER)
     assert saved["revision"] == 2 and saved["paragraph"].startswith("Sage,")

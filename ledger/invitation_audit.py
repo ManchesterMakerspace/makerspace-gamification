@@ -1,27 +1,30 @@
 """Delivery receipts and response tracking for dedicated Ledger invitation DMs."""
-from datetime import datetime, timezone
+from datetime import timedelta
+import re
 from uuid import NAMESPACE_URL, uuid5
 
 from slack_sdk.errors import SlackApiError
 
-from .domain import Denied
+from .domain import Denied, Ledger
 from .messages import button
 from .storage import enqueue, now
 from .suggestion_candidates import EASTERN
+from .suggestion_history import stamp
 
 OUTBOX = "ledger_outbox"
 REL = "ledger_relationships"
 BLOCK = "ledger-invitation:"
 
 
-def _queue(store, collection, row):
+def _queue(store, collection, row, kind="invitation_audit"):
     # One lease per invitation. An outcome can arrive before the first Slack
     # receipt or while a worker is posting. finish() checks for a newer outcome.
-    key = "invitation-audit:" + row["_id"]
-    payload = {"collection": collection, "source": row["_id"], "outcome": row["invitation"]["outcome"]}
+    key = kind.replace("_", "-") + ":" + row["_id"]
+    state = row.get("invitation") or row["invitation_request"]
+    payload = {"collection": collection, "source": row["_id"], "outcome": state["outcome"]}
     job = store.get(OUTBOX, key)
     if not job:
-        enqueue(store, OUTBOX, key, "invitation_audit", payload)
+        enqueue(store, OUTBOX, key, kind, payload)
     elif job["payload"] != payload:
         job["payload"] = payload
         if job["status"] != "working":
@@ -29,21 +32,122 @@ def _queue(store, collection, row):
         store.put(OUTBOX, job)
 
 
+def request(ledger, key, actor, *, sponsor=False):
+    """Reserve the inviter's private acknowledgement, never a delivery or sponsor credit."""
+    store = ledger.store
+    row = store.get(OUTBOX, key)
+    if not row or row.get("invitation"):
+        return
+    target = row["payload"]["member_id"]
+    if row["kind"] == "message" and row["status"] in ("failed", "cancelled"):
+        # /ledger sponsor uses a stable per-pair job. A new command can retry it
+        # without replacing the inviter's message or creating a second live job.
+        intent = row.get("invitation_request")
+        if intent and (intent["inviter"] != actor or intent["inviter_slack_id"] != ledger.sources.slack_id(actor)
+                       or intent["slack_id"] != ledger.sources.slack_id(target)
+                       or intent["generation"] != (ledger.participant(actor) or {}).get("consent_generation", 0)):
+            raise Denied("Invitation identity changed.")
+        row.update(status="pending", attempts=0, available_at=now(), last_error=None)
+        store.put(OUTBOX, row)
+    if row["status"] not in ("pending", "working"):
+        return
+    if row.get("invitation_request"):
+        return row["invitation_request"]
+    row["invitation_request"] = {
+        "member_id": target, "slack_id": ledger.sources.slack_id(target),
+        "inviter": actor, "inviter_slack_id": ledger.sources.slack_id(actor),
+        "generation": (ledger.participant(actor) or {}).get("consent_generation", 0),
+        "sponsor": actor if sponsor else None, "outcome": "queued"}
+    store.put(OUTBOX, row)
+    _queue(store, OUTBOX, row, "invitation_status")
+    return row["invitation_request"]
+
+
+def unconfirmed(store, collection, row, result, *, attempted=False):
+    state = row.get("invitation_request")
+    if not state or row.get("invitation"):
+        return
+    state["outcome"] = result
+    if attempted:
+        state["attempted_at"] = now()
+    if state.get("attempted_at") or result == "failed":
+        state.setdefault("attempted_at", now())
+        _queue(store, collection, row)
+    if state.get("inviter"):
+        _queue(store, collection, row, "invitation_status")
+    store.put(collection, row)
+
+
+class SendRejected(RuntimeError):
+    """Slack explicitly rejected a post, as distinct from losing the response."""
+
+
+def confirmed_dm(response, channel):
+    if response.get("ok") is False:
+        raise SendRejected("Slack rejected the invitation DM")
+    ts = response.get("ts")
+    if (response.get("ok") is not True or response.get("error") or not channel.startswith("D")
+            or response.get("channel", channel) != channel
+            or not isinstance(ts, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", ts)
+            or not stamp(ts) or float(ts) <= 0):
+        raise RuntimeError("Slack did not confirm the invitation DM")
+    return ts
+
+
+def post(worker, job, uid, channel, *, inviter, **kwargs):
+    intent = job.get("invitation_request")
+    if not intent and inviter:
+        # Jobs queued before the upgrade still carry the original actor in their payload or evidence.
+        sponsor = job["kind"] != "admin_invitation" and worker.ledger.active(inviter)
+        intent = worker.store.atomic(lambda s: request(
+            Ledger(s, worker.ledger.sources), job["_id"], inviter, sponsor=sponsor))
+    if (not intent or not channel.startswith("D") or intent["slack_id"] != uid
+            or intent["inviter"] != inviter or not intent["inviter_slack_id"]
+            or worker.ledger.sources.slack_id(inviter) != intent["inviter_slack_id"]):
+        raise Denied("Invitation identity changed.")
+    worker.assert_live_job(job)
+    try:
+        response = worker.slack.chat_postMessage(channel=channel, **kwargs)
+        return confirmed_dm(response, channel)
+    except Exception as exc:
+        rejected = isinstance(exc, SendRejected) or (
+            isinstance(exc, SlackApiError) and exc.response.get("ok") is False)
+        result = "failed" if rejected else "unconfirmed"
+        worker.store.atomic(lambda s: unconfirmed(s, OUTBOX, s.get(OUTBOX, job["_id"]), result, attempted=True))
+        raise
+
+
 def receipt(store, collection, row, member, uid, channel, ts, sponsor=None):
     """Called inside the DM receipt transaction. Keep Slack timestamps as strings."""
     if row.get("invitation"):
         return
-    if not isinstance(ts, str) or not ts:
+    sent_at = stamp(ts)
+    if not isinstance(ts, str) or not sent_at or not channel.startswith("D"):
         raise RuntimeError("Invitation delivery has no confirmed timestamp")
-    row["invitation"] = {"member_id": member, "slack_id": uid, "dm_channel": channel, "dm_ts": ts,
-                         "sent_at": datetime.fromtimestamp(float(ts), timezone.utc),
+    request = row.pop("invitation_request", {})
+    if collection == REL:
+        request["automatic"] = True
+    row["invitation"] = {**request, "member_id": member, "slack_id": uid, "dm_channel": channel, "dm_ts": ts,
+                         "sent_at": sent_at,
                          "sponsor": sponsor, "outcome": "sent"}
     _queue(store, collection, row)
+    if request.get("inviter"):
+        _queue(store, collection, row, "invitation_status")
 
 
 def peer_receipt(store, job, uid, channel, ts, sponsor=None):
     row = store.get(OUTBOX, job["_id"])
-    receipt(store, OUTBOX, row, row["payload"]["member_id"], uid, channel, ts, sponsor)
+    if row.get("invitation"):
+        return
+    sponsor = row.get("invitation_request", {}).get("sponsor", sponsor)
+    target = row["payload"]["member_id"]
+    receipt(store, OUTBOX, row, target, uid, channel, ts, sponsor)
+    if job["kind"] in ("message", "kudos"):
+        store.put("ledger_context", {"_id": f"thread:{channel}:{ts}", "kind": "thread",
+                                     "expires_at": now() + timedelta(days=30)})
+    if sponsor:
+        from .sponsorships import delivered
+        delivered(store, sponsor, target, row["invitation"]["sent_at"], job)
     store.put(OUTBOX, row)
 
 
@@ -52,6 +156,8 @@ def outcome(store, collection, row, result):
     if invitation and invitation["outcome"] == "sent":
         invitation.update(outcome=result, responded_at=now())
         _queue(store, collection, row)
+        if invitation.get("inviter"):
+            _queue(store, collection, row, "invitation_status")
 
 
 def controls(job, label):
@@ -127,7 +233,7 @@ def _post(worker, job, channel, text, result, previous):
         recovered = _recover(worker, attempt)
         if recovered:
             if attempt["outcome"] != result:
-                worker.slack.chat_update(channel=channel, ts=recovered, text=text)
+                _edit(worker, channel, recovered, text)
             return recovered
 
     def reserve(store):
@@ -141,34 +247,89 @@ def _post(worker, job, channel, text, result, previous):
     response = worker.slack.chat_postMessage(channel=channel, text=text, client_msg_id=client_id,
                                               unfurl_links=False, unfurl_media=False)
     ts = response.get("ts")
-    if not isinstance(ts, str) or not ts:
+    if response.get("ok") is False or response.get("channel", channel) != channel or not isinstance(ts, str) or not ts:
         raise RuntimeError("Invitation audit delivery has no timestamp")
     return ts
+
+
+def _edit(worker, channel, ts, text):
+    response = worker.slack.chat_update(channel=channel, ts=ts, text=text)
+    if response.get("ok") is False:
+        raise RuntimeError("Slack did not confirm the invitation status update")
+
+
+def _status(worker, source, invitation):
+    actor = invitation["inviter"]
+    uid = invitation["inviter_slack_id"]
+    if not uid or worker.valid_identity(actor) != uid:
+        raise Denied("Inviter identity changed.")
+    channel = worker.slack.conversations_open(users=uid)["channel"]["id"]
+    ledger = worker.ledger
+    if (not channel.startswith("D") or not ledger.member_eligible(actor) or ledger.sources.slack_id(actor) != uid
+            or ledger.sources.slack_id(invitation["member_id"]) != invitation["slack_id"]
+            or (ledger.participant(actor) or {}).get("consent_generation", 0) != invitation["generation"]):
+        raise Denied("Invitation status access changed.")
+    if source["kind"] != "kudos":
+        ledger.require(actor)
+    if source["kind"] == "admin_invitation":
+        ledger.admin(actor)
+    person = f"<@{invitation['slack_id']}>"
+    state = invitation["outcome"]
+    text = {
+        "queued": f"Your invitation to {person} is queued for delivery.",
+        "unconfirmed": f"Slack has not confirmed delivery of your invitation to {person}.",
+        "failed": f"Your invitation to {person} could not be sent.",
+        "cancelled": f"Your invitation to {person} was cancelled.",
+        "sent": f"Your invitation to {person} was sent successfully. Awaiting response.",
+        "accepted": f"{person} accepted your invitation to The Ledger.",
+        "declined": f"{person} declined your invitation to The Ledger.",
+    }[state]
+    if source["kind"] == "kudos" and state == "queued":
+        text = "Your kudos were saved and queued for delivery. " + text
+    return channel, text
+
+
+def _audit_text(invitation):
+    result = invitation["outcome"]
+    confirmed = bool(invitation.get("dm_ts"))
+    timestamp = (invitation["sent_at"] if confirmed else invitation["attempted_at"]).astimezone(EASTERN)
+    inviter = invitation.get("inviter_slack_id")
+    origin = f"`{inviter}`" if inviter else "The Ledger" if invitation.get("automatic") else "unknown"
+    state = {"sent": "Awaiting response", "accepted": "Accepted", "declined": "Declined",
+             "unconfirmed": "Delivery unconfirmed", "failed": "Send failed",
+             "cancelled": "Cancelled"}[result]
+    # Plain Slack IDs avoid pinging either party. Never include the personal note.
+    delivery = "DM sent successfully" if confirmed else "DM attempted"
+    return (f"The Ledger invitation · Inviter {origin} · Invitee `{invitation['slack_id']}` · "
+            f"{delivery} {timestamp:%Y-%m-%d %H:%M:%S %Z} · {state}")
 
 
 def deliver(worker, job):
     from .anomaly.slack import AnomalyAccess
     payload = job["payload"]
     collection, key = payload["collection"], payload["source"]
-    invitation = worker.store.get(collection, key, ["invitation"])["invitation"]
+    source = worker.store.get(collection, key, ["kind", "invitation", "invitation_request"])
+    invitation = source.get("invitation") or source["invitation_request"]
     result = invitation["outcome"]
-    if invitation.get("audit_outcome") == result:
+    private = job["kind"] == "invitation_status"
+    prefix = "inviter" if private else "audit"
+    if invitation.get(prefix + "_outcome") == result:
         return
-    try:
-        channel = AnomalyAccess(worker.ledger, worker.slack).channel_id()
-    except Denied as exc:
-        raise RuntimeError("Unable to verify the invitation audit channel") from exc
-    if invitation.get("audit_channel_id", channel) != channel:
-        raise RuntimeError("Invitation audit channel changed")
-    sent = invitation["sent_at"].astimezone(EASTERN).strftime("%Y-%m-%d %H:%M:%S %Z")
-    state = {"sent": "Awaiting response", "accepted": "Accepted", "declined": "Declined"}[result]
-    # Plain Slack ID avoids notifying a recipient who can see the audit channel.
-    text = f"The Ledger invitation sent to Slack member `{invitation['slack_id']}` at {sent} · {state}"
-    previous = ts = invitation.get("audit_message_ts")
+    if private:
+        channel, text = _status(worker, source, invitation)
+    else:
+        try:
+            channel = AnomalyAccess(worker.ledger, worker.slack).channel_id()
+        except Denied as exc:
+            raise RuntimeError("Unable to verify the invitation audit channel") from exc
+        text = _audit_text(invitation)
+    if invitation.get(prefix + "_channel_id", channel) != channel:
+        raise RuntimeError("Invitation receipt destination changed")
+    previous = ts = invitation.get(prefix + "_message_ts")
     worker.assert_live_job(job)
     if ts:
         try:
-            worker.slack.chat_update(channel=channel, ts=ts, text=text)
+            _edit(worker, channel, ts, text)
         except SlackApiError as exc:
             if exc.response.get("error") != "message_not_found":
                 raise
@@ -178,8 +339,10 @@ def deliver(worker, job):
 
     def save(store):
         row = store.get(collection, key)
-        current = row["invitation"]
-        if current.get("audit_message_ts") == previous and current["dm_ts"] == invitation["dm_ts"]:
-            current.update(audit_channel_id=channel, audit_message_ts=ts, audit_outcome=result)
+        current = row.get("invitation") or row["invitation_request"]
+        if current.get(prefix + "_message_ts") == previous:
+            current[prefix + "_channel_id"] = channel
+            current[prefix + "_message_ts"] = ts
+            current[prefix + "_outcome"] = result
             store.put(collection, row)
     worker.store.atomic(save)

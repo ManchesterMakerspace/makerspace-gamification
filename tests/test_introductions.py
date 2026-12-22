@@ -7,7 +7,7 @@ import pytest
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.slack_response import SlackResponse
 
-from conftest import oid
+from conftest import delivered_sponsorship, oid
 from ledger import introductions as intro, views
 from ledger.cli import outbox_filters
 from ledger.domain import Denied
@@ -296,7 +296,7 @@ def test_decline_does_not_prevent_later_peer_invitation(setup):
     drain(setup, "intro_maintain")
     giver = str(oid(2))
     setup[0].join(giver)
-    setup[0].sponsor(giver, MID)
+    delivered_sponsorship(setup[0], giver, MID)
     setup[0].join(MID, giver)
     assert setup[0].participant(MID)["opted_in"]
     assert setup[1].get("ledger_relationships", "sponsor:" + MID)["status"] == "accepted"
@@ -374,7 +374,7 @@ def test_explicit_rejection_can_retry_and_deletion_failure_remains_pending(setup
     row = intro.record(setup[1], MID)
     assert row["messages"]["question"]["state"] == "ready"
     setup[-1][0] += timedelta(seconds=5)
-    setup[5].chat_postMessage.side_effect = lambda **_: {"ts": str(setup[-1][0].timestamp())}
+    setup[5].chat_postMessage.side_effect = lambda **_: {"ok": True, "ts": str(setup[-1][0].timestamp())}
     drain(setup, "intro_send")
     setup[-1][0] += timedelta(seconds=1)
     reply(setup, "no")
@@ -460,7 +460,7 @@ def test_join_during_remote_post_does_not_reopen_introduction(setup):
     intro.observe(setup[0], MID)
     def post(**kwargs):
         setup[0].join(MID)
-        return {"ts": str(setup[-1][0].timestamp())}
+        return {"ok": True, "ts": str(setup[-1][0].timestamp())}
     setup[5].chat_postMessage.side_effect = post
     drain(setup, "intro_send")
     assert intro.record(setup[1], MID)["status"] == "joined"

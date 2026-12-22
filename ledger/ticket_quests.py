@@ -17,6 +17,7 @@ from pymongo.errors import PyMongoError
 from slack_sdk.errors import SlackApiError
 
 from .domain import Denied, Ledger
+from .llm_metrics import capture
 from .messages import section
 from .sources import object_id, sid
 from .storage import enqueue, now
@@ -645,12 +646,14 @@ class TicketQuests:
         if image and not image_description:
             try:
                 from .image_captioning import describe_image
-                image_description = describe_image(self.worker.composer.api, image, "image/jpeg")
+                with capture("ticket_caption") as metrics:
+                    image_description = describe_image(self.worker.composer.api, image, "image/jpeg")
                 def save_description(s):
                     current = s.get("ledger_evidence", response["_id"])
                     if current and not current.get("image_description"):
                         current["image_description"] = image_description
                         current["image_description_at"] = now()
+                        current.update(metrics.fields())
                         s.put("ledger_evidence", current)
                     return current
                 response = self.store.atomic(save_description) or response

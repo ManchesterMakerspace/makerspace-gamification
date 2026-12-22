@@ -9,10 +9,10 @@ active, accessible to the bot, and not externally shared.
 
 The normal Ledger delivery worker also uses this channel for
 [dedicated invitation receipts](INTRODUCTIONS.md#invitation-audit). Every
-channel reader can see the invited Slack ID, send time and outcome. Restrict
-membership accordingly. This operates even when anomaly analytics or its
-alerts are disabled. These fixed bot posts do not change analytics access,
-cohort suppression or staff-only DM rules.
+channel reader can see inviter and invitee Slack IDs, send time, delivery
+result and response. Restrict membership accordingly. This operates even
+when anomaly analytics or its alerts are disabled. These fixed bot posts do
+not change analytics access, cohort suppression or staff-only DM rules.
 
 ## Access
 

@@ -115,6 +115,13 @@ def reply(worker, job):
     request = worker.store.get("ledger_outbox", job["payload"]["request_id"])
     result = request["submission_result"]
     uid = job["payload"]["slack_id"]
+    if result["status"] == "accepted":
+        # An invitation has a single editable acknowledgement of its own.
+        key = "kudos:" + request["payload"]["meta"]["key"] + ":recipient"
+        source = worker.store.get("ledger_outbox", key, ["invitation_request", "invitation"]) or {}
+        invitation = source.get("invitation") or source.get("invitation_request") or {}
+        if invitation.get("inviter_slack_id") == uid:
+            return
     user = worker.slack.users_info(user=uid)["user"]
     if user.get("deleted") or user.get("is_bot") or uid == "USLACKBOT":
         raise Denied("Slack sender is unavailable.")

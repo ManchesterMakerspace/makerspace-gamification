@@ -7,7 +7,7 @@ triggers. All three share a lifetime limit.
 ## Before enabling scheduling
 
 1. Review membership of **#ledger-audit**. The bot must already belong to this
-   channel. Everyone with channel access can see the invited Slack ID, time and
+   channel. Everyone with channel access can see both Slack IDs, time, send result and
    response for **all dedicated invitations**, including existing human-initiated
    paths, as soon as the new workers run. Set `SLACK_CHANNEL_ANOMALY` to the
    channel's stable ID to avoid name lookup. Keep the channel internal and

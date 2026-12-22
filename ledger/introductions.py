@@ -417,16 +417,20 @@ def post(worker, row, slot, *, preflight=None):
             response = worker.slack.chat_postMessage(channel=dm, text=_text(row, slot), blocks=_blocks(row, slot),
                 client_msg_id=row["messages"][slot]["client_msg_id"], unfurl_links=False, unfurl_media=False,
                 metadata={"event_type": "ledger_introduction", "event_payload": {"member_id": member_id, "slot": slot}})
-        if not isinstance(response.get("ts"), str) or not response["ts"]:
-            raise RuntimeError("Introduction delivery has no confirmed timestamp")
-        receipt(ledger, member_id, slot, dm, response["ts"])
+        ts = invitation_audit.confirmed_dm(response, dm)
+        receipt(ledger, member_id, slot, dm, ts)
     except Exception as exc:
         # Only an explicit Slack rejection proves that no message was accepted.
-        unsent = not dispatching or rejected(exc) or isinstance(exc, PostCancelled)
+        unsent = not dispatching or rejected(exc) or isinstance(exc, (PostCancelled, invitation_audit.SendRejected))
         def failed(s):
             latest = record(s, member_id)
             item = latest["messages"][slot]
             if not item.get("ts") and item["client_msg_id"] == row["messages"][slot]["client_msg_id"]:
+                if slot == "question" and dispatching and not isinstance(exc, PostCancelled):
+                    # Keep the receipt with this member, even if another candidate takes the time slot.
+                    latest.setdefault("invitation_request", {"automatic": True})["slack_id"] = row["slack_id"]
+                    invitation_audit.unconfirmed(s, COLLECTION, latest,
+                                                 "failed" if unsent else "unconfirmed", attempted=True)
                 if slot == "question" and latest.get("scheduled_job"):
                     from .scheduled_invitations import failed_post
                     if failed_post(s, latest, unsent, isinstance(exc, PostCancelled)):

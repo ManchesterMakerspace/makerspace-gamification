@@ -113,6 +113,23 @@ def test_incremental_import_waits_for_parent_and_only_redistills_changed_threads
     assert len(calls) == 2 and len(calls[1]) == 3
 
 
+def test_metrics_follow_multi_call_summary_without_entering_content_hash(tmp_path):
+    from ledger.llm_metrics import record
+    store = MemoryStore()
+    def distill(rows):
+        for engine in ("first", "second"):
+            record(engine, "model", "chat_completion", "success", 200, {"usage": {"completion_tokens": 40}}, 2)
+        return summary(rows)
+    importer = KnowledgeImporter(store, distill, Index())
+    path = archive(tmp_path / "source.zip", [message("10.000001", "Why is it blocked?")])
+    assert importer.import_zip(path, "T123")["ready"] == 1
+    row, = store.select(COLLECTION, {"status": "ready"})
+    assert [entry["engine"] for entry in row["llm_calls"]] == ["first", "second"]
+    assert "llm_calls" not in row["summary"]
+    assert importer.import_zip(path, "T123")["unchanged"] == 1
+    assert store.get(COLLECTION, row["_id"])["llm_calls"] == row["llm_calls"]
+
+
 def test_screen_quarantines_without_persisting_or_sending_sensitive_text(tmp_path):
     store, index, calls = MemoryStore(), Index(), []
     importer = KnowledgeImporter(store, lambda rows: calls.append(rows), index)

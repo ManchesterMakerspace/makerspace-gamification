@@ -1,6 +1,6 @@
 # GB10 inference and Cloudflare Tunnel
 
-The supplied [compose.yaml](../compose.yaml) runs nine services: web ingress, six independent workers, vLLM, and cloudflared. Results and interactive workers isolate consolidated DMs and conversations/guidance from routine delivery. Existing Mongo and MQTT remain external dependencies. All commands below run from the repository root on the deployment host.
+The supplied [compose.yaml](../compose.yaml) runs web ingress, seven independent workers, vLLM and cloudflared by default. Results and interactive workers isolate consolidated DMs and conversations/guidance from routine delivery. Existing Mongo and MQTT remain external dependencies. All commands below run from the repository root on the deployment host.
 
 ## Inference host and configuration
 
@@ -14,13 +14,15 @@ Copy `.env.example` to `.env` and supply:
 | --- | --- |
 | `MLAB_URI`, `LEDGER_URI` | Reachable Mongo URIs with separate [restricted database credentials](MONGODB_ACCESS.md) |
 | `SLACK_*` | Bot token, signing secret, workspace ID, and bot user ID from the installed app |
-| `SLACK_CHANNEL_ANOMALY` | Existing internal audit channel name or ID, default `ledger-audit`. Invite the bot and review member access before starting delivery. All dedicated invitation receipts identify recipients here. |
+| `SLACK_CHANNEL_ANOMALY` | Existing internal audit channel name or ID, default `ledger-audit`. Invite the bot and review member access before starting delivery. All dedicated invitation receipts identify the inviter and invitee and show send success and the response. |
 | `LEDGER_AUTO_INTRODUCTIONS_ENABLED` | Default `false`. Independently enables future first checkout and renewal offers. |
 | `LEDGER_SCHEDULED_INVITATIONS_ENABLED` | Default `false`. Enables daily 10:24 AM and 6:06 PM Eastern slots and approved channel disclosures. |
 | `LEDGER_INVITATION_NOTICE_CHANNEL_IDS` | Comma-separated approved channel IDs, default empty. With observation on, the bot publishes one notice per approved joined channel. |
 | `SLACK_SOCKET_MODE`, `SLACK_APP_TOKEN` | Optional outbound Socket Mode: set `true` and an `xapp-` token with `connections:write`; also enable Socket Mode in Slack |
 | `MQTT_*` | Reachable existing broker and its credentials/TLS setting |
 | `LEDGER_WEB_PORT` | Host loopback port for the web service; defaults to `3000`, or choose a free port such as `3001` |
+| `LEDGER_SUGGESTIONS_IDLE_POLL_SECONDS` | Seconds between empty suggestions polls, default `30`. See [scan recovery and pacing](CHECKOUT_SUGGESTIONS.md#scan-recovery-and-pacing). |
+| `LEDGER_LLM_LOG_DIR` | Dedicated host directory for daily JSON Lines logs, default `/var/log/makerspace-ledger/`. |
 | `LEDGER_LLM_BASE_URL` | `http://ledger-ai:8000/v1` for this Compose stack |
 | `LEDGER_PROMPT_MATRIX_DOC_URL` | Optional normal Google Doc URL containing the complete [XML/Markdown prompt matrix](PROMPT_MATRIX.md) |
 | `LEDGER_PROMPT_MATRIX_GOOGLE_ACCESS_TOKEN` | Optional OAuth bearer token for a private Doc; operators manage renewal |
@@ -35,6 +37,30 @@ Compose requires nonblank inference and tunnel secrets. It does not invent, prin
 `localhost` in `.env` refers to each container. Replace the local development Mongo/MQTT examples with addresses reachable from Docker. For a separate Python bot host, use the reachable vLLM `/v1` address and the same API key. Compose publishes no vLLM host port; exposing one for an external bot is a deliberate deployment override, kept off the Cloudflare Slack hostname.
 
 If another application uses host port 3000, set `LEDGER_WEB_PORT=3001` in `.env`. Apply a port change with `docker compose up -d --no-deps ledger-web`, then access the service at `http://127.0.0.1:3001`. The container listens on port 3000, so its health check and the Cloudflare Tunnel origin continue to use port 3000.
+
+## LLM performance logs
+
+Set `LEDGER_LLM_LOG_DIR` in the Compose project's `.env` to an absolute directory on the Docker host. An empty or omitted value uses `/var/log/makerspace-ledger/`. Before deployment, create a dedicated directory on a local filesystem. For example, with `LEDGER_LLM_LOG_DIR=/srv/ledger/logs` and the supplied images, grant the container user write access.
+
+```sh
+sudo install -d -m 0750 -o 10001 -g 10001 /srv/ledger/logs
+docker compose config --quiet
+docker compose up -d --build --no-deps ledger-web ledger-accounting ledger-delivery ledger-channels ledger-results ledger-interactive ledger-engagement ledger-suggestions
+```
+
+Recreate any enabled `ledger-avatars` and `ledger-anomaly` services with their usual profile or Compose files too. A restart alone cannot apply a new mount. Compose maps the chosen host directory to `/var/log/makerspace-ledger` in each Python service. For a standalone Python process, export `LEDGER_LLM_LOG_DIR` directly to enable file logging. Set it to the local writable directory.
+
+Ledger appends a JSON object for each ChatAPI request to `ledger-llm-YYYY-MM-DD.jsonl` using UTC dates. On the first write each day the writer removes its own daily files aged 30 days or more. It leaves unrelated files alone. The host retains files across container replacement. A write failure logs a warning and leaves generation and MongoDB persistence running. Check the mount and UID permissions if the file is missing. After an inference, run this command to inspect the example directory.
+
+```sh
+sudo tail -n 5 "/srv/ledger/logs/ledger-llm-$(date -u +%F).jsonl"
+```
+
+Each entry includes UTC time, engine label, configured model, operation, transport outcome, HTTP status, token counts and elapsed time. These logs exclude prompts, outputs, endpoints, credentials and member IDs. The `ledger-ai` label covers the main chat client. A separately configured Anomaly chat client uses `anomaly`. Calls made outside Ledger's Python client, such as requests internal to Metabase, do not pass through this logger.
+
+- `tokens_per_second` uses completion tokens divided by total request seconds, including network, queueing at the engine and prompt processing. The worker's own queue delay is excluded.
+- `decode_tokens_per_second` uses a provider rate or matching decode counters and duration. Supported response fields include `timings.predicted_per_second`, `timings.predicted_n` with `predicted_ms`, and `decode_tokens_per_second` or `decode_ms` in timings or usage. A server that only returns standard token usage will have a null decoding rate. Check the actual model response on rollout. Missing measurements and non-generating tokenizer rates are null.
+- MongoDB stores the matching `llm_calls` with accepted output. Multi-call results retain each call. A repaired quest keeps only the accepted proposal's metrics. Reused text keeps the original measurements. Where a fallback records attempts, they appear separately as `llm_attempts`. These fields do not enter model prompts or eligibility decisions.
 
 ## Cloudflare public hostname
 

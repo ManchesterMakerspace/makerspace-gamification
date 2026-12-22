@@ -11,6 +11,7 @@ from threading import Event, Thread
 from wsgiref.simple_server import make_server
 
 import paho.mqtt.client as mqtt
+from pymongo.errors import ConnectionFailure
 from slack_sdk import WebClient
 
 from .domain import Denied, Ledger
@@ -28,7 +29,8 @@ from . import invitation_notices, scheduled_invitations, suggestions
 
 CHANNEL_KINDS = ["remove", "invite", "provision_slot", "review_channel_invite", "intro_maintain"]
 RESULT_KINDS = ["summary_flush", "summary_delivery"]
-INTERACTIVE_KINDS = ["conversation", "guidance", "community_count_reply", "sponsor_report", "kudos_submit", "kudos_submission_reply"]
+INTERACTIVE_KINDS = ["conversation", "guidance", "community_count_reply", "sponsor_report", "kudos_submit",
+                     "kudos_submission_reply", "invitation_status"]
 HOME_KINDS = ["home_publish", "home_profile_photo"]
 AVATAR_KINDS = ["avatar_generate", "avatar_reference"]
 RECONCILE_INTERVAL_SECONDS = 13 * 60
@@ -44,7 +46,7 @@ def outbox_filters(queue):
     if queue == "invitations":
         return {"kinds": scheduled_invitations.KINDS}
     if queue == "suggestions":
-        return {"kinds": suggestions.KINDS}
+        return {"kinds": suggestions.KINDS, "prioritize": True}
     if queue == "avatars":
         return {"kinds": AVATAR_KINDS}
     if queue == "homes":
@@ -159,6 +161,51 @@ def bootstrap(ledger, client):
     print("Ledger indexes, rules, and private channels are ready. Review and publish shop completion catalogs before pilot invitations.")
 
 
+def suggestion_idle_seconds():
+    try:
+        seconds = int(os.environ.get("LEDGER_SUGGESTIONS_IDLE_POLL_SECONDS", "30"))
+        if 0 < seconds <= 86400:
+            return seconds
+    except ValueError:
+        pass
+    logging.warning("Invalid LEDGER_SUGGESTIONS_IDLE_POLL_SECONDS, using 30 seconds")
+    return 30
+
+
+def suggestion_retry(delay, exc, wait):
+    logging.warning("Worker queue suggestions unavailable: %s, retrying in %ds", type(exc).__name__, delay)
+    wait(delay)
+    return min(delay * 2, 900)
+
+
+def run_suggestions(worker, stop):
+    idle, retry, next_scan = suggestion_idle_seconds(), 60, 0
+    while not stop.is_set():
+        try:
+            if not suggestions.enabled():
+                stop.wait(idle)
+                continue
+            if time.monotonic() >= next_scan:
+                suggestions.schedule(worker.ledger, now())
+                from .read_metrics import log_metrics
+                log_metrics()
+                next_scan = time.monotonic() + 60
+            filters = outbox_filters("suggestions")
+            # Deferred jobs have already been inspected. Skip the whole group
+            # during cooldown instead of repeatedly rediscovering each member.
+            if getattr(worker, "next_suggestion_at", None) and worker.next_suggestion_at > now():
+                filters["exclude"] = ["suggestion_render"]
+            worked = worker.step("ledger_outbox", **filters)
+            retry = 60
+            if not worked:
+                stop.wait(idle)
+        except ConnectionFailure as exc:
+            retry = suggestion_retry(retry, exc, stop.wait)
+        except Exception as exc:
+            logging.warning("Worker queue suggestions unavailable: %s", type(exc).__name__)
+            stop.wait(idle)
+
+
 def main():
     parser = argparse.ArgumentParser(description="The Ledger")
     parser.add_argument("action", choices=["init", "bootstrap", "serve", "worker", "reconcile", "dry-run",
@@ -252,8 +299,16 @@ def main():
             raise SystemExit(1)
         return
     ledger, composer, client = dependencies()
-    ledger.store.ready()
-    ledger.sources.ready()
+    retry = 60
+    while True:
+        try:
+            ledger.store.ready()
+            ledger.sources.ready()
+            break
+        except ConnectionFailure as exc:
+            if args.action != "worker" or args.queue != "suggestions":
+                raise
+            retry = suggestion_retry(retry, exc, time.sleep)
     if args.action == "invitations-dry-run":
         from .invitation_candidates import dry_run
         print(json.dumps(dry_run(Worker(ledger, composer, client), now())))
@@ -299,12 +354,13 @@ def main():
             schedule_refresh(ledger.store)
         stop = Event()
         def run(queue):
+            if queue == "suggestions":
+                return run_suggestions(worker, stop)
             last = 0
             last_ticket_scan = 0
             last_photo_scan = None
             last_home_scan = 0
             last_avatar_scan = None
-            last_suggestion_scan = None
             last_invitation_scan = last_notice_scan = None
             last_metrics = 0
             while not stop.is_set():
@@ -316,12 +372,6 @@ def main():
                     if queue == "outbox" and (last_notice_scan is None or time.monotonic() - last_notice_scan >= 60):
                         invitation_notices.schedule(ledger.store, now())
                         last_notice_scan = time.monotonic()
-                    if queue == "suggestions" and not suggestions.enabled():
-                        stop.wait(5)
-                        continue
-                    if queue == "suggestions" and (last_suggestion_scan is None or time.monotonic() - last_suggestion_scan >= 60):
-                        last_suggestion_scan = time.monotonic()
-                        suggestions.schedule(ledger, now())
                     if time.monotonic() - last_metrics >= 60:
                         from .read_metrics import log_metrics
                         log_metrics()

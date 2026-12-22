@@ -31,6 +31,19 @@ def invitation_key(giver, recipient):
     return f"sponsor-invite:{giver}:{recipient}"
 
 
+def delivered(store, giver, recipient, sent_at, job):
+    """Commit the first confirmed sponsor and each inviter's history with the DM receipt."""
+    key = f"sponsor:{recipient}"
+    if not store.get("ledger_relationships", key):
+        store.put("ledger_relationships", {"_id": key, "kind": "sponsor", "giver": giver,
+            "recipient": recipient, "status": "pending", "at": sent_at})
+    pair = invitation_key(giver, recipient)
+    if not store.get("ledger_relationships", pair):
+        store.put("ledger_relationships", {"_id": pair, "kind": "sponsor_invitation",
+            "giver": giver, "recipient": recipient, "at": sent_at, "delivery_id": job["_id"],
+            "source": "kudos_invitation" if job["kind"] == "kudos" else "sponsor_command"})
+
+
 def backfill(store):
     """Copy legacy canonical sponsor rows into the per-inviter history."""
     count = 0

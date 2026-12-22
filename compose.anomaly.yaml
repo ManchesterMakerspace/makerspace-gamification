@@ -5,7 +5,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.anomaly
+    volumes:
+      - type: bind
+        source: ${LEDGER_LLM_LOG_DIR:-/var/log/makerspace-ledger/}
+        target: /var/log/makerspace-ledger
     environment:
+      LEDGER_LLM_LOG_DIR: /var/log/makerspace-ledger
       MLAB_URI: ${MLAB_URI:?Set a read-only source URI with collection-scoped changeStream grants}
       MLAB_DATABASE: ${MLAB_DATABASE:-}
       LEDGER_URI: ${LEDGER_URI:-}

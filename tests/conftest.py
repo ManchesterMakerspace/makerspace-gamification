@@ -14,6 +14,20 @@ def oid(n):
     return ObjectId(f"{n:024x}")
 
 
+def delivered_sponsorship(ledger, giver, recipient, *, kudos=False):
+    """Seed a confirmed private DM for tests of subsequent reports, consent and rewards."""
+    from ledger.invitation_audit import peer_receipt
+    if kudos:
+        ledger.kudos(giver, recipient, "Thanks", key="inviting", invite=True, expected_participation=False)
+        key = "kudos:inviting:recipient"
+    else:
+        ledger.sponsor(giver, recipient)
+        key = f"dm:sponsor-invite:{giver}:{recipient}"
+    uid = ledger.sources.slack_id(recipient)
+    job = ledger.store.get("ledger_outbox", key)
+    ledger.store.atomic(lambda s: peer_receipt(s, job, uid, "D" + uid, str(now().timestamp())))
+
+
 @pytest.fixture
 def class_feed_clock(monkeypatch):
     clock = MagicMock()
@@ -46,7 +60,7 @@ def env():
     slack = MagicMock()
     slack.users_info.side_effect = lambda user: {"user": {"id": user, "deleted": False, "is_bot": False}}
     slack.conversations_open.side_effect = lambda users: {"channel": {"id": "D" + users}}
-    slack.chat_postMessage.return_value = {"ts": "123.456"}
+    slack.chat_postMessage.return_value = {"ok": True, "ts": "123.456"}
     slack.files_upload_v2.return_value = {"files": [{"id": "F_RANK_ICON"}]}
     slack.views_publish.side_effect = lambda user_id, view: {"ok": True, "view": view}
     slack.conversations_members.return_value = {"members": [], "response_metadata": {}}

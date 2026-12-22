@@ -4,9 +4,19 @@ The Ledger writes checkout suggestions after a new or renewed tool checkout, at 
 
 ## Who gets a paragraph
 
-The suggestions worker runs once per local calendar day at midnight in America/New_York by default. On its first run it looks back 24 hours. Later runs start at the last completed scan, including after downtime. It pages through unmerged members with `status=activeMember` and an `expirationTime` later than the scan instant. A recurring subscription, Slack link and game opt-in are all optional.
+The suggestions worker schedules discovery once per local calendar day at midnight in America/New_York by default. On its first run it looks back 24 hours. Later runs start at the last completed scan, including after downtime. It pages through unmerged members with `status=activeMember` and an `expirationTime` later than the scan instant. A recurring subscription, Slack link and game opt-in are all optional.
 
 The nightly trigger for a member's first paragraph is a current checkout's `checked_out_at`. Reinstatements, revocations, superseded or expired checkouts and changes to an existing expiration date do not trigger a paragraph. A checkout remains valid through its expiration date in Manchester. Multiple grants in a scan produce one paragraph. Subsequent nights revisit existing owners and keep a valid paragraph when its inputs still select the same options. Each successful check sets `checked_at`. Regeneration also sets `generated_at` and increments `revision`.
+
+## Scan recovery and pacing
+
+The worker checks the daily schedule on startup and about once a minute while active. In `ledger_catalog`, the `suggestion-scan` document keeps the day, last completed cutoff (`through`), active job and current page bounds and cursor. If a job disappears or reaches a terminal status while the scan is still running, the scheduler restores that page. Older records can reuse the saved job payload or replay from the last completed cutoff with daily member deduplication. A pending job or live lease stays intact. The queue can reclaim an expired lease. Only the final page advances the cutoff.
+
+Set `LEDGER_SUGGESTIONS_IDLE_POLL_SECONDS` in `.env` to a whole number from 1 to 86400. The default and fallback are 30 seconds. A longer idle interval can also delay discovery of a new request or scan. After a MongoDB connection loss, the worker retries after 1, 2, 4, 8 and then 15 minutes until polling succeeds. Other queues keep their own timing.
+
+The shared `suggestion-generation` record in `ledger_catalog` reserves one background generation every five minutes, including backfills. This allows up to 288 background generations per day. Discovery pages and unchanged checks can run consecutively. Changed jobs waiting for a slot use `suggestion_render` and recheck eligibility when claimed. New member requests and deliveries have priority and bypass this limit. Deploy the delivery worker with the suggestions worker so both recognize the deferred job kind.
+
+Generated paragraphs carry [LLM performance measurements](DEPLOYMENT.md#llm-performance-logs) in `generation.llm_calls`. A fallback may have `generation.llm_attempts` instead. Rechecking an unchanged paragraph leaves these fields intact.
 
 ## How choices are made
 
@@ -35,7 +45,15 @@ WelcomePi reads only the current paragraph and expiration by member ID. The loca
 3. If the workspace overrides the packaged Prompt Matrix, update its source to the [current packaged policy](PROMPT_MATRIX.md) and use the normal admin reload. Confirm the bot can read history of the intended joined channels. The [Slack method documentation](https://docs.slack.dev/reference/methods/conversations.replies/) lists thread-history access and rate limits. No DM or workspace-wide search is used to gather interests.
 4. Run `ledger suggestions-dry-run --member MEMBER_ID` to inspect eligibility, whether the paragraph would change, selected opportunity IDs/titles, expiration and aggregate filter counts. It reads the configured sources without generating, writing or messaging. Do not put member-specific diagnostic output in public logs. Deploy WelcomePi after the read grant. Existing personal screens remain available if there is no readable current suggestion.
 
-The worker persists scan bounds, page progress and queue jobs in Ledger-owned MongoDB. Retry behavior uses the normal outbox leases and Slack rate-limit handling. Failed scan discovery keeps its watermark until the page is recovered. Failed class or Slack reads omit that input or retry indexing. If serving a stale paragraph is a concern, disable the worker and pause The Ledger while investigating.
+Check progress in the Ledger database with these read-only queries. A completed scan advances `through` and clears `running`. The worker can still have background generations waiting for `next_at`.
+
+```javascript
+db.ledger_catalog.findOne({ _id: "suggestion-scan" }, { day: 1, through: 1, running: 1, job: 1 })
+db.ledger_catalog.findOne({ _id: "suggestion-generation" }, { next_at: 1 })
+db.ledger_checkout_suggestions.countDocuments({ expiration: { $lte: new Date() } })
+```
+
+A recovered page produces a `Suggestion scan page restored` or `Suggestion scan page requeued` warning. Repeated MongoDB timeouts still need connectivity checks. An expired document can belong to a member who no longer qualifies. Check `checked_at` and `generated_at` separately before starting a backfill.
 
 ## Regenerate paragraphs for all active members
 
@@ -70,7 +88,7 @@ This `mongosh` query shows generation progress for that run. Execute it in the L
 
 ```javascript
 db.ledger_outbox.aggregate([
-  { $match: { kind: "suggestion_generate", "payload.run_id": "checkout-refresh-01", "payload.backfill": true } },
+  { $match: { kind: { $in: ["suggestion_generate", "suggestion_render"] }, "payload.run_id": "checkout-refresh-01", "payload.backfill": true } },
   { $group: { _id: "$status", members: { $sum: 1 } } },
   { $sort: { _id: 1 } }
 ])

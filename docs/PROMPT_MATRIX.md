@@ -1,11 +1,15 @@
 # Prompt Matrix Template: design and operation
 
+Version 58 counts invitations only after Slack confirms private delivery.
+Python maintains the inviter's status DM and the invitation audit with the
+two Slack IDs, delivery result and response. If you use a Google Doc override,
+copy the complete version 58 matrix and run `/ledger-admin reload-prompts`.
+Reserved deliveries keep their saved policy and text.
+
 Version 57 adds [screened public Slack exports](SLACK_KNOWLEDGE.md) and
 evidence-backed answers in configured public channels. Historical messages
 cannot authorize actions. Python enforces notice, preferences and delivery
-checks. If you use a Google Doc override, copy the complete version 57 matrix
-and run `/ledger-admin reload-prompts`. Reserved deliveries keep their saved
-policy and text.
+checks.
 
 Version 56 adds [scheduled introductions](INTRODUCTIONS.md), the shared
 lifetime exclusions, post-disclosure Slack activity and dedicated invitation

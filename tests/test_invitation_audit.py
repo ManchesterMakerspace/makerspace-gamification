@@ -53,6 +53,7 @@ def test_confirmed_scheduled_audit_in_place_after_consent(audit):
     process(w)
     msg = w.slack.chat_postMessage.call_args.kwargs
     assert msg["channel"] == "CAUDIT" and "U1" in msg["text"]
+    assert "Inviter The Ledger" in msg["text"] and not w.store.select(OUTBOX, {"kind": "invitation_status"})
     assert "2026-12-12 10:24:00 EST" in msg["text"] and "Awaiting response" in msg["text"]
     assert "volunteer" not in msg["text"] and mid() not in msg["text"]
     saved = receipt(w)
@@ -125,14 +126,17 @@ def test_unverified_channel_does_not_disclose_or_resend_dm(audit):
     assert w.store.select(OUTBOX, {"kind": "invitation_audit"})[0]["status"] == "pending"
 
 
-def test_uncertain_dm_is_audited_only_after_recovery(audit):
+def test_uncertain_dm_is_audited_as_unconfirmed_until_recovery(audit):
     w = audit
     w.slack.chat_postMessage.side_effect = TimeoutError()
     scheduled(w)
-    assert not w.store.select(OUTBOX, {"kind": "invitation_audit"})
-    intro.receipt(w.ledger, mid(), "question", "DU1", str(w.clock[0].timestamp()))
     w.slack.chat_postMessage.side_effect = lambda **kwargs: {"ts": "122.33"}
+    assert "invitation" not in intro.record(w.store, mid())
     process(w)
+    assert "Delivery unconfirmed" in w.slack.chat_postMessage.call_args.kwargs["text"]
+    intro.receipt(w.ledger, mid(), "question", "DU1", str(w.clock[0].timestamp()))
+    process(w)
+    assert "DM sent successfully" in w.slack.chat_update.call_args.kwargs["text"]
     assert receipt(w)["audit_message_ts"] == "122.33"
 
 
@@ -154,7 +158,7 @@ def test_lost_audit_response_is_recovered_and_updated_without_another_post(audit
     assert receipt(w)["audit_outcome"] == "declined"
 
 
-def peer(w, kind):
+def queue_peer(w, kind, *, public=False):
     if kind == "admin":
         w.ledger.join(mid(10))
         admin_access.invite(w.ledger, mid(10), mid(), "Guest", "private note", "test")
@@ -165,13 +169,187 @@ def peer(w, kind):
             w.ledger.sponsor(mid(3), mid())
             key = f"dm:sponsor-invite:{mid(3)}:{mid()}"
         else:
-            w.ledger.kudos(mid(3), mid(), "private note", key="peer", invite=kind == "kudos",
+            w.ledger.kudos(mid(3), mid(), "private note", key="peer", invite=kind == "kudos", public=public,
                            expected_participation=False)
             key = "kudos:peer:recipient"
+    return key
+
+
+def peer(w, kind):
+    key = queue_peer(w, kind)
     job = claim(w.store, key)
     w.outbox(job)
     w.finish(OUTBOX, job, "done")
     return key
+
+
+def status(w):
+    assert w.step(OUTBOX, kinds=["invitation_status"])
+
+
+def test_reply_during_inviter_post_edits_that_post_without_a_duplicate(audit):
+    w = audit
+    key = peer(w, "kudos")
+    sent = w.store.get(OUTBOX, key)["invitation"]
+    buttons = w.slack.chat_postMessage.call_args.kwargs["blocks"][-1]
+    assert w.store.get("ledger_context", "thread:DU1:" + sent["dm_ts"])
+
+    def respond(**kwargs):
+        assert kwargs["channel"] == "DU3" and "sent successfully" in kwargs["text"]
+        SlackUI(w.ledger, w.composer).action({
+            "user": {"id": "U1"}, "channel": {"id": "DU1"}, "message": {"ts": sent["dm_ts"]},
+            "actions": [dict(buttons["elements"][1], block_id=buttons["block_id"])]}, w.slack)
+        assert not w.step(OUTBOX, kinds=["invitation_status"])
+        return {"ok": True, "ts": "123.456"}
+
+    w.slack.chat_postMessage.side_effect = respond
+    status(w)
+    status(w)
+    update = w.slack.chat_update.call_args.kwargs
+    assert update["ts"] == "123.456" and update["channel"] == "DU3" and "declined" in update["text"]
+    assert w.slack.chat_postMessage.call_count == 2
+
+
+def test_relinked_inviter_cannot_receive_a_private_response(audit):
+    w = audit
+    key = peer(w, "sponsor")
+    status(w)
+    w.ledger.join(mid(), invitation=key)
+    for link in w.ledger.sources.data["slack_users"]:
+        if link["slack_id"] == "U3":
+            link["slack_id"] = "UNEW"
+    status(w)
+    w.slack.chat_update.assert_not_called()
+    assert w.slack.chat_postMessage.call_count == 2
+    process(w)
+    text = w.slack.chat_postMessage.call_args.kwargs["text"]
+    assert "U3" in text and "UNEW" not in text and "Accepted" in text
+
+
+def test_explicit_sponsor_retry_after_terminal_failure_reuses_the_original_dm(audit):
+    w = audit
+    key = queue_peer(w, "sponsor")
+    status(w)
+    original = w.store.get(OUTBOX, key)["invitation_request"]["inviter_message_ts"]
+    job = claim(w.store, key)
+    w.slack.chat_postMessage.side_effect = error("channel_not_found")
+    with pytest.raises(SlackApiError):
+        w.outbox(job)
+    w.finish(OUTBOX, job, "failed")
+    status(w)
+    assert "could not be sent" in w.slack.chat_update.call_args.kwargs["text"]
+    assert not w.store.get("ledger_relationships", "sponsor:" + mid())
+    w.clock[0] += timedelta(seconds=5)
+    w.slack.chat_postMessage.side_effect = lambda **kw: {"ok": True, "ts": str(w.clock[0].timestamp())}
+    process(w)
+    assert "Send failed" in w.slack.chat_postMessage.call_args.kwargs["text"]
+    w.ledger.sponsor(mid(3), mid())
+    assert w.store.get(OUTBOX, key)["status"] == "pending"
+    job = claim(w.store, key)
+    w.outbox(job)
+    w.finish(OUTBOX, job, "done")
+    status(w)
+    update = w.slack.chat_update.call_args.kwargs
+    assert update["ts"] == original and "sent successfully" in update["text"]
+    w.ledger.sponsor(mid(3), mid())
+    assert w.store.get(OUTBOX, key)["status"] == "done"
+    assert len(w.store.select(OUTBOX, {"kind": "invitation_status"})) == 1
+
+
+def test_nonparticipant_giver_has_a_private_receipt_without_sponsorship_credit(audit):
+    w = audit
+    w.ledger.kudos(mid(3), mid(), "private note", key="peer", invite=True, expected_participation=False)
+    assert w.step(OUTBOX, kinds=["kudos"])
+    status(w)
+    message = w.slack.chat_postMessage.call_args.kwargs
+    assert message["channel"] == "DU3" and "sent successfully" in message["text"]
+    assert not w.store.get("ledger_relationships", "sponsor:" + mid())
+    process(w)
+    assert "Inviter `U3`" in w.slack.chat_postMessage.call_args.kwargs["text"]
+
+
+@pytest.mark.parametrize("kind,inviter", [("admin", "U10"), ("kudos", "U3"), ("sponsor", "U3")])
+@pytest.mark.parametrize("accept", [True, False])
+def test_inviter_dm_and_audit_follow_the_same_confirmed_invitation(audit, kind, inviter, accept):
+    from ledger.sponsorships import build_report
+    w = audit
+    key = queue_peer(w, kind)
+    assert not w.store.get(OUTBOX, key).get("invitation")
+    assert not build_report(w.ledger, mid(3))["rows"]
+    assert not w.store.get("ledger_relationships", "sponsor:" + mid())
+    assert not w.store.select(OUTBOX, {"kind": "invitation_audit"})
+    status(w)
+    parent = w.slack.chat_postMessage.call_args.kwargs
+    assert parent["channel"] == "D" + inviter and "queued" in parent["text"]
+    parent_ts = str(w.clock[0].timestamp())
+    w.clock[0] += timedelta(seconds=10)
+    job = claim(w.store, key)
+    w.outbox(job)
+    w.finish(OUTBOX, job, "done")
+    buttons = w.slack.chat_postMessage.call_args.kwargs["blocks"][-1]
+    receipt = w.store.get(OUTBOX, key)["invitation"]
+    assert receipt["sent_at"] == w.clock[0]
+    assert receipt["inviter_slack_id"] == inviter
+    relation = w.store.get("ledger_relationships", "sponsor:" + mid())
+    if kind == "admin":
+        assert not relation
+    else:
+        assert relation["at"] == w.clock[0]
+        assert len(build_report(w.ledger, mid(3))["rows"]) == 1
+    w.clock[0] += timedelta(seconds=5)
+    process(w)
+    audit_post = w.slack.chat_postMessage.call_args.kwargs
+    assert audit_post["channel"] == "CAUDIT"
+    assert f"Inviter `{inviter}`" in audit_post["text"] and "Invitee `U1`" in audit_post["text"]
+    assert "DM sent successfully" in audit_post["text"] and "private note" not in audit_post["text"]
+    status(w)
+    sent = w.slack.chat_update.call_args.kwargs
+    assert (sent["channel"], sent["ts"]) == (parent["channel"], parent_ts)
+    assert "sent successfully" in sent["text"]
+    ui = SlackUI(w.ledger, w.composer)
+    button = dict(buttons["elements"][0 if accept else 1], block_id=buttons["block_id"])
+    ui.action({"user": {"id": "U1"}, "trigger_id": "t", "channel": {"id": "DU1"},
+               "message": {"ts": receipt["dm_ts"]}, "actions": [button]}, w.slack)
+    if accept:
+        assert not w.step(OUTBOX, kinds=["invitation_status"])
+        ui.submission(form(w.slack.views_open.call_args.kwargs["view"], {"agree": True}), w.slack)
+    status(w)
+    updated = w.slack.chat_update.call_args.kwargs
+    assert (updated["channel"], updated["ts"]) == (parent["channel"], parent_ts)
+    assert ("accepted" if accept else "declined") in updated["text"]
+    process(w)
+    assert w.slack.chat_update.call_args.kwargs["channel"] == "CAUDIT"
+    assert w.slack.chat_postMessage.call_count == 3
+
+
+@pytest.mark.parametrize("response", [
+    {"ok": False, "error": "denied", "ts": "123.456"}, {"ok": True}, {"ts": "123.456"},
+    {"ok": True, "ts": "invalid"}, {"ok": True, "ts": "123.456", "channel": "DOTHER"}, TimeoutError()])
+def test_public_kudos_and_failed_private_send_do_not_count_as_invitations(audit, response):
+    w = audit
+    key = queue_peer(w, "kudos", public=True)
+    shared = claim(w.store, "kudos:peer:shared")
+    w.outbox(shared)
+    w.finish(OUTBOX, shared, "done")
+    assert not w.store.select(OUTBOX, {"kind": "invitation_audit"})
+    w.slack.chat_postMessage.side_effect = [response]
+    assert w.step(OUTBOX, kinds=["kudos"])
+    assert "invitation" not in w.store.get(OUTBOX, key)
+    assert not w.store.get("ledger_relationships", "sponsor:" + mid())
+    assert not w.store.select("ledger_relationships", {"kind": "sponsor_invitation"})
+    assert "recipient" not in w.store.get("ledger_evidence", "kudos:peer")["deliveries"]
+    assert not w.store.select(OUTBOX, {"kind": "sponsorship_reminder_followup"})
+    w.slack.chat_postMessage.side_effect = lambda **kw: {"ok": True, "ts": str(w.clock[0].timestamp())}
+    process(w)
+    failed = w.slack.chat_postMessage.call_args.kwargs
+    outcome = "Send failed" if isinstance(response, dict) and response.get("ok") is False else "Delivery unconfirmed"
+    assert "U3" in failed["text"] and "U1" in failed["text"] and outcome in failed["text"]
+    assert "private note" not in failed["text"]
+    w.clock[0] += timedelta(seconds=5)
+    assert w.step(OUTBOX, kinds=["kudos"])
+    process(w)
+    assert "DM sent successfully" in w.slack.chat_update.call_args.kwargs["text"]
+    assert w.store.get("ledger_relationships", "sponsor:" + mid())["at"] == w.clock[0]
 
 
 @pytest.mark.parametrize("kind", ["sponsor", "admin", "kudos"])

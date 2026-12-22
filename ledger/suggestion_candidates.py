@@ -7,7 +7,7 @@ import re
 from zoneinfo import ZoneInfo
 
 import requests
-from pymongo.errors import PyMongoError
+from pymongo.errors import ConnectionFailure, PyMongoError
 
 from .quest_policy import CONTROL, PERSONAL, SENSITIVE
 from .sources import facilities_shop_id, object_id, sid
@@ -228,6 +228,8 @@ def class_choice(src, member, classes, at, words, introductory, stats):
         return None
     try:
         past, booked = attendance(src, member, at)
+    except ConnectionFailure:
+        raise  # Back off instead of treating an outage as a change in recommendations.
     except (PyMongoError, ValueError, TypeError):
         stats["class_history_unavailable"] = 1
         return None

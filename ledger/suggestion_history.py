@@ -6,7 +6,7 @@ import logging
 import re
 import time
 
-from pymongo.errors import PyMongoError
+from pymongo.errors import ConnectionFailure, PyMongoError
 from slack_sdk.errors import SlackApiError, SlackRequestError
 
 from .engagement import enabled
@@ -245,6 +245,8 @@ def _excerpts(worker, member, clock, relevant):
 def excerpts(worker, member, clock, relevant):
     try:
         return _excerpts(worker, member, clock, relevant)
+    except ConnectionFailure:
+        raise  # Let the suggestions worker back off before doing more source reads.
     except ERRORS as exc:
         LOG.warning("suggestion_excerpts incomplete error=%s", type(exc).__name__)
         return []

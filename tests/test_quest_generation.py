@@ -294,6 +294,23 @@ def test_dry_run_and_saved_request_are_idempotent(generator):
         g.run(rank=2, seed=42, request_id="one")
 
 
+def test_quest_repair_persists_only_accepted_request_metrics(generator):
+    from ledger.llm_metrics import record
+    g, (_, store, _, _, api, _) = generator
+    def requested(messages, schema):
+        attempt = api.quest_response.call_count
+        record("ledger-ai", "test-model", "chat_completion", "success", 200,
+               {"usage": {"completion_tokens": attempt * 10}}, 1.0)
+        return json.dumps(proposal() if attempt > 1 else {})
+    api.quest_response.side_effect = requested
+    result = g.run(rank=1, seed=42, request_id="repair-metrics")
+    quest = store.get("ledger_quests", result["quest_id"])
+    saved = store.get("ledger_evidence", quest["generation_id"])
+    assert "llm_calls" not in saved["proposal"] and saved["llm_calls"] == quest["llm_calls"]
+    measurement, = saved["llm_calls"]
+    assert measurement["tokens_per_second"] == 20
+
+
 def test_tokenizer_failure_preserves_selection_and_snapshot_for_retry(generator):
     g, (_, s, _, _, api, slack) = generator
     api.tokenize.side_effect = TimeoutError("PRIVATE")

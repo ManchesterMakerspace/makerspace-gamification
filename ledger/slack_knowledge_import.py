@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 from threading import local
 from uuid import uuid4
 
+from .llm_metrics import capture
 from .storage import now
 
 COLLECTION = "ledger_knowledge"
@@ -411,7 +412,8 @@ class KnowledgeImporter:
             return "quarantine"
         if not any(m["ts"] == incoming["thread_ts"] for m in messages):
             return "pending"
-        result = validate_summary(self.distill(messages))
+        with capture("knowledge_summary") as metrics:
+            result = validate_summary(self.distill(messages))
         if sensitive_text(json.dumps(result, ensure_ascii=False)):
             record.pop("messages", None)
             record.pop("source_hash", None)
@@ -422,7 +424,7 @@ class KnowledgeImporter:
             record["status"] = "skip"
             self._put(record, owner)
             return "skip"
-        record.update(status="ready", summary={k: v for k, v in result.items() if k != "status"},
+        record.update(**metrics.fields(), status="ready", summary={k: v for k, v in result.items() if k != "status"},
                       date_start=utc_date(messages[0]["ts"]), date_end=utc_date(messages[-1]["ts"]),
                       participant_ids=sorted({m["user_id"] for m in messages}), generation=content_hash)
         self._put(record, owner)

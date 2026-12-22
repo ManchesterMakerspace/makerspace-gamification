@@ -18,6 +18,7 @@ from .domain import Denied, Ledger
 from .quest_policy import (LEDGER_AUTHOR, QUEST_SCHEMA, REVIEWED_KINDS, canonical_prose,
                            cooperative, enabled_rank, sanitize, validate_definition)
 from .sources import object_id, sid
+from .llm_metrics import capture
 from .rules import amount
 from .storage import enqueue, now
 
@@ -618,8 +619,10 @@ class QuestGenerator:
                         "sampled_quests": [e["ref"] for e in snapshot["data"]["completed_examples"]],
                         "message_refs": [c["ref"] for c in snapshot["data"]["chat"]],
                         "input_sha256": sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest()}, snapshot)
-                proposal = self.compose(snapshot, quest_type)
-                audit = save({"status": "composed", "proposal": proposal})
+                with capture("quest_proposal") as metrics:
+                    proposal = self.compose(snapshot, quest_type)
+                # A repair replaces the rejected proposal, whose attempt stays in the host log.
+                audit = save({"status": "composed", "proposal": proposal, **metrics.fields(last_only=True)})
             def submit(s):
                 d = Ledger(s, self.l.sources)
                 live = s.get("ledger_evidence", key)
@@ -632,7 +635,8 @@ class QuestGenerator:
                 quest_id, notice_id = "generated:" + request_id, "quest-review-notice:" + request_id
                 s.put("ledger_quests", {"_id": quest_id, "kind": "ledger_quest", "creator": LEDGER_AUTHOR,
                     "logical_id": quest_id, "quest_type": quest_type, "target_rank": snapshot["rank"], **definition,
-                    "status": "pending_review", "at": self.clock(), "submitted_at": self.clock(), "generation_id": key})
+                    "status": "pending_review", "at": self.clock(), "submitted_at": self.clock(), "generation_id": key,
+                    **({"llm_calls": live["llm_calls"]} if live.get("llm_calls") else {})})
                 enqueue(s, "ledger_outbox", notice_id, "review_notice", {"collection": "ledger_quests",
                     "activity_id": quest_id, "contributor": None, "channel": self.review_channel})
                 live.update(status="submitted", quest_id=quest_id, notice_id=notice_id, lease_until=self.clock(), submitted_at=self.clock())

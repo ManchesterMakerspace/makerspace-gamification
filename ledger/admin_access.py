@@ -150,8 +150,10 @@ def invite(ledger, actor, target, sender, message, key):
         d.touch(target)
         from .invitation_history import record
         record(s, target, d.sources.slack_id(target), block="peer_invitation")
-        return enqueue(s, "ledger_outbox", "admin-invitation:" + key, "admin_invitation",
+        enqueue(s, "ledger_outbox", "admin-invitation:" + key, "admin_invitation",
             {"actor": actor, "member_id": target, "sender": chosen_sender, "message": message_text})
+        from .invitation_audit import request
+        request(d, "admin-invitation:" + key, actor)
     return ledger.store.atomic(run)
 
 
@@ -227,7 +229,7 @@ def deliver_review_invite(worker, job):
 
 
 def deliver_invitation(worker, job):
-    from .invitation_audit import controls, peer_receipt
+    from .invitation_audit import controls, peer_receipt, post
     p = job["payload"]
     require_command(worker.ledger, p["actor"])
     worker.ledger.admin(p["actor"])
@@ -250,6 +252,6 @@ def deliver_invitation(worker, job):
     worker.ledger.admin(p["actor"])
     if not invitation_eligible(worker.ledger, p["member_id"]):
         raise Denied("Invitation is no longer eligible.")
-    response = worker.slack.chat_postMessage(channel=dm, text=text, blocks=blocks,
+    ts = post(worker, job, uid, dm, inviter=p["actor"], text=text, blocks=blocks,
         client_msg_id=str(uuid5(NAMESPACE_URL, job["_id"])))
-    worker.store.atomic(lambda s: peer_receipt(s, job, uid, dm, response["ts"]))
+    worker.store.atomic(lambda s: peer_receipt(s, job, uid, dm, ts))

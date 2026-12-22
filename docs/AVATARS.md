@@ -107,7 +107,10 @@ Existing Slack scopes cover profile reads, file upload/deletion and DMs.
 
 Each attempt prints structured JSON to STDOUT with job ID, Slack username,
 outcome, duration in seconds, UTC end time and token usage, and stores the same
-metrics in Mongo. Narrator usage is request-local input/output/total tokens.
+metrics in Mongo. Narrator usage includes input, output and total tokens.
+The job and active avatar keep [LLM performance measurements](DEPLOYMENT.md#llm-performance-logs)
+in `token_usage.prompt_generation.llm_calls`. Reference captions keep their
+own `llm_calls`. Reusing a prompt preserves its original measurements.
 Diffusion has no ordinary output-token count: provider usage, encoder counts and
 diffusion metrics are separate; unavailable counts are null, never fabricated.
 Attempt duration includes loading/uploads, excludes queue delay and subsequent

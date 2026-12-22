@@ -341,7 +341,13 @@ def test_real_sources_and_transactional_owner_with_parallel_requests(env, monkey
         monkeypatch.setenv("LEDGER_OBSERVATION", "false")
         monkeypatch.setattr(c, "feed", lambda *_: [])
         s.schedule(ledger, now())
-        one(w, "suggestion_scan")
+        state = store.get("ledger_catalog", "suggestion-scan")
+        lost = store.get("ledger_outbox", state["job"])
+        lost.update(status="cancelled", attempts=10)
+        store.put("ledger_outbox", lost)
+        s.schedule(ledger, now())
+        assert w.step("ledger_outbox", kinds=s.KINDS, prioritize=True)
+        assert not store.get("ledger_catalog", "suggestion-scan")["running"]
         one(w, "suggestion_generate")
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(lambda _: s.request(ledger, MEMBER, "U1", "retry"), range(6)))
@@ -367,7 +373,9 @@ def test_real_sources_and_transactional_owner_with_parallel_requests(env, monkey
         assert store.get(s.COLLECTION, unseeded) is None
         run = s.backfill(ledger, "all-members")
         assert run == {"run_id": "all-members", "queued": len(fixture.data["members"])}
-        for _ in range(run["queued"]):
+        first_slot = now() + timedelta(minutes=5)
+        for i in range(run["queued"]):
+            monkeypatch.setattr(s, "now", lambda: first_slot + timedelta(minutes=5 * i))
             one(w, "suggestion_generate")
         assert s.backfill(ledger, "all-members") == run
         assert not store.claim("ledger_outbox", kinds=["suggestion_generate"])
