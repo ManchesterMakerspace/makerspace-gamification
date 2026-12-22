@@ -134,7 +134,7 @@ class Worker:
         def write(s):
             current = s.get(collection, job["_id"])
             if current and current.get("lease") == job["lease"] and current["status"] == "working":
-                if job["kind"] == "invitation_audit" and current["payload"] != job["payload"]:
+                if job["kind"] in ("invitation_audit", "invitation_status") and current["payload"] != job["payload"]:
                     # A response raced the audit write. Keep the same serialized delivery job.
                     current.update(status="pending", attempts=0, available_at=now(), last_error=None)
                     s.put(collection, current)
@@ -156,6 +156,10 @@ class Worker:
                                     payload[nested].pop(field, None)
                         current["payload"] = payload
                 s.put(collection, current)
+                if current.get("invitation_request") and status in ("failed", "cancelled", "done"):
+                    result = "failed" if status == "failed" else "cancelled"
+                    if current["invitation_request"]["outcome"] != "unconfirmed":
+                        invitation_audit.unconfirmed(s, collection, current, result)
                 if status in ("done", "failed", "cancelled") and job["kind"] in ("command", "kudos_submit"):
                     from .invitation_history import pending
                     pending(s, job, release=True)
@@ -337,7 +341,7 @@ class Worker:
                 return
             if participant.get("reminder_followup_event") in ("invitation_accepted_pending", "invitation_accepted"):
                 raise Denied("An accepted invitation superseded this reminder update.")
-            text = "Thank you for helping grow The Ledger. Your invitation gives another maker the choice to join."
+            text = "Your invitation was sent successfully. Thank you for helping grow The Ledger."
         elif event == "invitation_accepted":
             accepted_id = payload.get("accepted_member_id")
             accepted = self.ledger.sources.member(accepted_id) if isinstance(accepted_id, str) else None
@@ -382,7 +386,7 @@ class Worker:
                     or re.search(r"<!?(?:channel|here|everyone)\b", generated, re.I)):
                 generated = template["fallback"]
             accepter_name = re.sub(r"[\x00-\x1f\x7f]+", " ", accepter_name)
-            canonical = f"Thank you for inviting {escape(accepter_name)}. You might personally welcome them in {mention}."
+            canonical = f"{escape(accepter_name)} accepted your invitation. You might personally welcome them in {mention}."
             text = generated + "\n" + canonical
         else:
             raise Denied("Unknown sponsorship reminder follow-up.")
@@ -1100,9 +1104,6 @@ class Worker:
                     facts = {"summary": "That member cannot receive a sponsorship invitation."}
                 else:
                     l.sponsor(member_id, target)
-                    self.store.atomic(lambda s: enqueue(s, "ledger_outbox", f"sponsor-report:{key}",
-                        "sponsor_report", {"member_id": member_id, "mode": "detail", "recipient": target,
-                            "consent_generation": participant.get("consent_generation", 0)}))
                     return
             elif args and args[0] == "invite":
                 target = ui.resolve(" ".join(args[1:]))
@@ -1851,7 +1852,9 @@ class Worker:
     def outbox(self, job):
         p = job["payload"]
         kind = job["kind"]
-        if kind == "invitation_audit":
+        if kind in ("invitation_audit", "invitation_status"):
+            if kind == "invitation_status" and (self.store.get("ledger_catalog", "control") or {}).get("paused"):
+                raise ReviewDeliveryBusy()
             return invitation_audit.deliver(self, job)
         if kind in ("message", "kudos", "admin_invitation") and job.get("invitation"):
             # A confirmed private invitation already has a receipt, even if
@@ -2397,13 +2400,16 @@ class Worker:
             blocks.append({"type": "actions", "elements": [button("Accept Success Buddy", "buddy_accept", facts["buddy"])]})
         if facts.get("explore_quests"):
             blocks.append({"type": "actions", "elements": [button("Explore quests", "browse_quests", "")]})
-        response = self.post_message(channel=channel, text=composed["text"] + "\n" + canonical, blocks=blocks,
-                                   client_msg_id=str(uuid5(NAMESPACE_URL, job["_id"])), unfurl_links=False, unfurl_media=False)
+        message = dict(text=composed["text"] + "\n" + canonical, blocks=blocks,
+                       client_msg_id=str(uuid5(NAMESPACE_URL, job["_id"])), unfurl_links=False, unfurl_media=False)
         if inviting:
+            ts = invitation_audit.post(self, job, uid, channel, inviter=facts.get("sponsor"), **message)
             self.store.atomic(lambda s: invitation_audit.peer_receipt(
-                s, job, uid, channel, response["ts"], facts.get("sponsor")))
-        if inviting and facts.get("sponsor"):
-            self.queue_sponsorship_reminder_followup(facts["sponsor"], "invitation_sent", member_id)
+                s, job, uid, channel, ts, facts.get("sponsor")))
+            if facts.get("sponsor"):
+                self.queue_sponsorship_reminder_followup(facts["sponsor"], "invitation_sent", member_id)
+            return
+        response = self.post_message(channel=channel, **message)
         if p.get("ai_decision") and audience == "member":
             def receipt(s):
                 decision = s.get("ledger_evidence", p["ai_decision"])
@@ -2421,8 +2427,6 @@ class Worker:
         p = job["payload"]
         e = self.store.get("ledger_evidence", p["evidence"])
         if e["deliveries"].get(p["audience"], {}).get("ts"):
-            if e.get("invite") and not self.ledger.active(e["recipient"]):
-                self.queue_sponsorship_reminder_followup(e["giver"], "invitation_sent", e["recipient"])
             return
         recipient, giver = e["recipient"], e["giver"]
         from .kudos import require_recipient
@@ -2451,26 +2455,32 @@ class Worker:
         blocks = [section(header), section(composed["text"]), section(e["message"])]
         if e.get("shop_name"):
             blocks.append(section("Context: " + escape(e["shop_name"]) + (" / " + escape(e["tool_name"]) if e.get("tool_name") else "")))
-        inviting = not public and e.get("invite") and not self.ledger.active(recipient)
+        inviting = (not public and e.get("invitation_requested", e.get("invite")) and not self.ledger.active(recipient)
+                    and not self.ledger.is_ineligible(recipient) and not self.ledger.is_ineligible(giver))
         if inviting:
             blocks.append(invitation_audit.controls(job, "Explore The Ledger and opt in"))
         channel = self.shared_channel() if public else self.slack.conversations_open(users=uid)["channel"]["id"]
-        response = self.post_message(channel=channel, text=accessible + "\n" + e["message"], blocks=blocks,
-            client_msg_id=str(uuid5(NAMESPACE_URL, job["_id"])), unfurl_links=False, unfurl_media=False)
+        message = dict(text=accessible + "\n" + e["message"], blocks=blocks,
+                       client_msg_id=str(uuid5(NAMESPACE_URL, job["_id"])), unfurl_links=False, unfurl_media=False)
+        ts = (invitation_audit.post(self, job, uid, channel, inviter=giver, **message) if inviting
+              else self.post_message(channel=channel, **message)["ts"])
         def receipt(s):
-            self.kudos_receipt(s, job, {"status": "delivered", "channel": channel, "ts": response["ts"], "at": now()})
+            self.kudos_receipt(s, job, {"status": "delivered", "channel": channel, "ts": ts, "at": now()},
+                               invited=inviting)
             if inviting:
-                invitation_audit.peer_receipt(s, job, uid, channel, response["ts"], giver)
+                invitation_audit.peer_receipt(s, job, uid, channel, ts, giver)
         self.store.atomic(receipt)
-        if e.get("invite") and not self.ledger.active(recipient):
+        if inviting:
             self.queue_sponsorship_reminder_followup(giver, "invitation_sent", recipient)
 
-    def kudos_receipt(self, s, job, receipt):
+    def kudos_receipt(self, s, job, receipt, *, invited=False):
         e = s.get("ledger_evidence", job["payload"]["evidence"])
         audience = job["payload"]["audience"]
         if e["deliveries"].get(audience, {}).get("ts"):
             return
         e["deliveries"][audience] = receipt
+        if audience == "recipient":
+            e["invite"] = bool(invited and receipt.get("ts"))
         s.put("ledger_evidence", e)
         if e.get("result_summary"):
             from .result_summaries import track_kudos

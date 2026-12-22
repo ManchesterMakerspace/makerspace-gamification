@@ -17,7 +17,7 @@ from ledger.storage import now
 from ledger.worker import Worker
 from ledger.review_notifications import ReviewDeliveryBusy
 
-from conftest import oid
+from conftest import delivered_sponsorship, oid
 
 
 def options(days, **kwargs):
@@ -38,7 +38,7 @@ def save_receipt(ledger, store, member_id, **values):
 def test_days_select_never_and_stale_inviters(joined):
     ledger, store, *_ = joined
     giver, recipient = str(oid(1)), str(oid(3))
-    ledger.sponsor(giver, recipient)
+    delivered_sponsorship(ledger, giver, recipient)
     row = store.get("ledger_relationships", f"sponsor-invite:{giver}:{recipient}")
     row["at"] = now() - timedelta(days=31)
     store.put("ledger_relationships", row)
@@ -156,7 +156,7 @@ def test_new_reminder_saves_receipt_then_recent_run_updates_same_dm(joined):
     ledger, store, _, composer, _, slack = joined
     # Member 1 has previously invited someone, so target only their old invite history.
     giver, recipient = str(oid(1)), str(oid(3))
-    ledger.sponsor(giver, recipient)
+    delivered_sponsorship(ledger, giver, recipient)
     row = store.get("ledger_relationships", f"sponsor-invite:{giver}:{recipient}")
     row["at"] = now() - timedelta(days=31)
     store.put("ledger_relationships", row)
@@ -332,7 +332,7 @@ def test_invitation_acceptance_queues_and_delivers_recent_followup(joined):
     ledger, store, _, composer, _, slack = joined
     inviter, accepted = str(oid(1)), str(oid(3))
     save_receipt(ledger, store, inviter)
-    ledger.sponsor(inviter, accepted)
+    delivered_sponsorship(ledger, inviter, accepted)
     ledger.join(accepted, sponsor=inviter)
 
     job = store.get("ledger_outbox", f"sponsorship-reminder-accepted:{accepted}:{inviter}:1")
@@ -351,8 +351,8 @@ def test_acceptance_followup_targets_the_inviter_whose_invitation_was_accepted(j
     first_inviter, accepted_inviter, recipient = map(str, (oid(1), oid(2), oid(3)))
     save_receipt(ledger, store, first_inviter)
     save_receipt(ledger, store, accepted_inviter)
-    ledger.sponsor(first_inviter, recipient)
-    ledger.sponsor(accepted_inviter, recipient)
+    delivered_sponsorship(ledger, first_inviter, recipient)
+    delivered_sponsorship(ledger, accepted_inviter, recipient)
     ledger.join(recipient, sponsor=accepted_inviter)
     job = store.get("ledger_outbox", f"sponsorship-reminder-accepted:{recipient}:{accepted_inviter}:1")
     assert job["payload"]["member_id"] == accepted_inviter
@@ -364,14 +364,14 @@ def test_rejoin_through_second_sponsor_queues_distinct_acceptance_followup(joine
     first_inviter, second_inviter, recipient = map(str, (oid(1), oid(2), oid(3)))
     save_receipt(ledger, store, first_inviter)
     save_receipt(ledger, store, second_inviter)
-    ledger.sponsor(first_inviter, recipient)
+    delivered_sponsorship(ledger, first_inviter, recipient)
     ledger.join(recipient, sponsor=first_inviter)
     first_job_id = f"sponsorship-reminder-accepted:{recipient}:{first_inviter}:1"
     first_job = store.get("ledger_outbox", first_job_id)
     assert first_job
 
     ledger.leave(recipient)
-    ledger.sponsor(second_inviter, recipient)
+    delivered_sponsorship(ledger, second_inviter, recipient)
     ledger.join(recipient, sponsor=second_inviter)
 
     second_job_id = f"sponsorship-reminder-accepted:{recipient}:{second_inviter}:2"
@@ -403,7 +403,7 @@ def test_recent_reminder_merge_preserves_acceptance_state(joined):
 def test_cli_update_queues_retry_if_acceptance_restoration_fails(joined):
     ledger, store, _, composer, _, slack = joined
     inviter, recipient = str(oid(1)), str(oid(3))
-    ledger.sponsor(inviter, recipient)
+    delivered_sponsorship(ledger, inviter, recipient)
     invite = store.get("ledger_relationships", f"sponsor-invite:{inviter}:{recipient}")
     invite["at"] = now() - timedelta(days=31)
     store.put("ledger_relationships", invite)
@@ -444,7 +444,7 @@ def test_delayed_invitation_followup_cannot_overwrite_acceptance(joined):
     ledger, store, _, composer, _, slack = joined
     inviter, accepted = str(oid(1)), str(oid(3))
     save_receipt(ledger, store, inviter)
-    ledger.sponsor(inviter, accepted)
+    delivered_sponsorship(ledger, inviter, accepted)
     worker = Worker(ledger, composer, slack)
     assert worker.queue_sponsorship_reminder_followup(inviter, "invitation_sent", accepted)
     invited_job = store.get("ledger_outbox", f"sponsorship-reminder-invited:{inviter}:{accepted}")
@@ -517,7 +517,7 @@ def test_queued_reminder_followup_honors_maintenance_pause(joined):
     ledger, store, _, composer, api, slack = joined
     inviter, accepted = str(oid(1)), str(oid(3))
     save_receipt(ledger, store, inviter)
-    ledger.sponsor(inviter, accepted)
+    delivered_sponsorship(ledger, inviter, accepted)
     ledger.join(accepted, sponsor=inviter)
     job = store.get("ledger_outbox", f"sponsorship-reminder-accepted:{accepted}:{inviter}:1")
     job.update(status="working", lease="paused-followup")

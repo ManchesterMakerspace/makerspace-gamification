@@ -11,18 +11,30 @@ the form alone leaves the invitation unanswered. The recipient must check
 **I choose to participate** and submit it. A decline applies to that invitation
 and does not enroll the member or prevent future invitations from other makers.
 
-The Ledger records the recipient's Slack ID, sent time and outcome in
-**#ledger-audit** for dedicated sponsor, admin and invitation-bearing kudos
-DMs and [automatic introductions](INTRODUCTIONS.md). The receipt omits
-sender details and the original message. Ordinary kudos, a Join button in a
-reply and access invitations to private channels do not create receipts.
+**#ledger-audit** shows the inviter and invitee Slack IDs, send time or
+attempt time, delivery result and eventual response for dedicated sponsor,
+admin and invitation-bearing kudos DMs. [Automatic introductions](INTRODUCTIONS.md)
+identify The Ledger as the inviter. Private notes and kudos text stay out
+of the audit channel. Ordinary kudos, a Join button in a reply and access
+invitations to private channels do not create receipts.
+
+For human invitations the bot keeps one private status message per request.
+It can show the request as queued while delivery is pending. It shows success
+once Slack confirms the invitee's DM, then changes to accepted or declined on
+that invitation's response. Opening the consent form leaves the status pending.
+Slack rejection appears as a failed send. If Slack times out, the bot reports
+delivery as unconfirmed. A successful retry updates the existing messages.
+After automatic retries end, repeating `/ledger sponsor @member` retries a
+failed request for the same linked accounts. A confirmed invitation is never
+resent by that command. The separate kudos receipt still reports each
+delivery destination and any XP.
 
 The optional 10:24 AM and 6:06 PM Eastern offers prioritize continuous paid
 membership and recent activity. They never grant sponsorship credit. A past
 dedicated invitation, previous participation or explicit opt-out excludes the
 member from automatic outreach.
 
-An opted-in participant can invite an eligible linked member with `/ledger sponsor @member`. Sending kudos with **Send kudos and invite them to The Ledger** also records an invitation. The `/kudos` message remains the sender's authored text; the invitation does not enroll the recipient.
+An opted-in participant can invite an eligible linked member with `/ledger sponsor @member` or **Send kudos and invite them to The Ledger**. The first confirmed private delivery establishes sponsorship credit. The register uses Slack's send time. A queued request, failed delivery or successful Ledge Chat post grants no credit. The `/kudos` message preserves the sender's authored text.
 
 Use `/ledger sponsor` with no options to view your own invitations, newest first, with each invitee's invitation date, current opt-in state, and latest opt-in/out dates. The report is private and does not disclose another sponsor's history.
 

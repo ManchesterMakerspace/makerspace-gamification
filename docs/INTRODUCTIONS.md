@@ -145,14 +145,15 @@ expired introduction still finishes deletion.
 
 ## Invitation audit
 
-After a confirmed scheduled, checkout, renewal, sponsor, admin or
-invitation-bearing kudos DM, an independent `invitation_audit` outbox job
+For a scheduled, checkout, renewal, sponsor, admin or invitation-bearing
+kudos DM, an independent `invitation_audit` outbox job
 posts to the existing **#ledger-audit** channel (`SLACK_CHANNEL_ANOMALY`).
 It runs independently of anomaly analytics. All channel readers can see the
-invited Slack ID, original Eastern send time and outcome. A plain Slack ID
-avoids pinging the invitee. No sponsor, message content, selection reason,
-source ID or paid duration appears. No receipt is posted for an uncertain DM
-until Slack delivery is confirmed. Follow-up explanations do not count twice.
+inviter and invitee Slack IDs, Eastern time, send result and outcome.
+Automated invitations name The Ledger. Plain IDs avoid pinging either party.
+Message content, selection reasons, source IDs and paid duration stay private.
+An uncertain attempt shows unconfirmed delivery. Slack confirmation updates
+that post with the send time. Follow-up explanations do not count twice.
 
 The `invitation` subdocument lives on the automatic introduction in
 `ledger_relationships` or on the delivered human invitation job in
@@ -162,6 +163,11 @@ join or explicit decline updates the original post. Opening or dismissing
 consent and timing out do not count as a response. Dedicated human controls
 bind the response to the recipient, Slack identity and original DM. No
 historical deliveries are broadcast by reconciliation.
+
+An `invitation_request` tracks delivery attempts separately from a successful
+`invitation`. Each human request has a separate `invitation_status` job for the
+inviter's DM. Each destination saves its own channel and timestamp. A failed
+audit edit cannot block a private update or cause a second invitation.
 
 Only Slack's `message_not_found` causes a replacement outcome post and a new
 saved timestamp. A changed channel, missing access or transient error leaves
@@ -211,7 +217,8 @@ uncertain receipt recovery, and cleanup while inference is offline or maintenanc
 is enabled. Existing manifest capabilities suffice: `chat:write`, `im:write`,
 `im:history`, user lookup, interactivity, and `message.im` events.
 
-Policy version 56 covers scheduled invitations, channel notices and audit receipts.
+Policy version 58 covers scheduled invitations, channel notices, confirmed
+delivery, editable inviter DMs and audit receipts.
 Google Doc operators must apply the complete updated policy and explicitly run
 `/ledger-admin reload-prompts`. Nothing publishes that document automatically.
 Previously reserved prompt deliveries keep their policy/text.

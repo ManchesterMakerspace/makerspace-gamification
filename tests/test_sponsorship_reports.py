@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from conftest import oid
+from conftest import delivered_sponsorship, oid
 from ledger.conversations import converse, sponsorship_request
 from ledger.domain import Denied
 from ledger.query_tools import QueryTools
@@ -20,8 +20,8 @@ def test_each_inviter_is_recorded_while_first_sponsor_keeps_credit(env):
     ledger.join(mid(1))
     ledger.join(mid(2))
 
-    ledger.sponsor(mid(1), mid(3))
-    ledger.sponsor(mid(2), mid(3))
+    delivered_sponsorship(ledger, mid(1), mid(3))
+    delivered_sponsorship(ledger, mid(2), mid(3))
     ledger.sponsor(mid(2), mid(3))
 
     assert store.get("ledger_relationships", f"sponsor:{mid(3)}")["giver"] == mid(1)
@@ -38,7 +38,7 @@ def test_each_inviter_is_recorded_while_first_sponsor_keeps_credit(env):
 def test_kudos_invitation_and_legacy_backfill_use_pair_history(env):
     ledger, store, *_ = env
     ledger.join(mid(1))
-    ledger._sponsor(mid(1), mid(3), notify=False, source="kudos_invitation")
+    delivered_sponsorship(ledger, mid(1), mid(3), kudos=True)
     assert store.get("ledger_relationships", invitation_key(mid(1), mid(3)))["source"] == "kudos_invitation"
 
     store.put("ledger_relationships", {"_id": f"sponsor:{mid(4)}", "kind": "sponsor",
@@ -52,7 +52,7 @@ def test_kudos_invitation_and_legacy_backfill_use_pair_history(env):
 def test_report_joins_current_consent_and_latest_dates(env):
     ledger, *_ = env
     ledger.join(mid(1))
-    ledger.sponsor(mid(1), mid(3))
+    delivered_sponsorship(ledger, mid(1), mid(3))
     never = build_report(ledger, mid(1), "detail", recipient=mid(3))["rows"][0]
     assert never["status"] == "Never opted in" and never["latest_opt_in"] == "—"
 
@@ -117,7 +117,7 @@ def test_sponsor_opener_uses_affirmative_fact_free_allowlist():
 def test_sponsor_commands_queue_private_list_and_existing_detail(env):
     ledger, store, _, composer, _, slack = env
     ledger.join(mid(1))
-    ledger.sponsor(mid(1), mid(3))
+    delivered_sponsorship(ledger, mid(1), mid(3))
     invitation_jobs = len(store.select("ledger_outbox", {"kind": "message", "payload.type": "invitation"}))
     worker = Worker(ledger, composer, slack)
 
@@ -144,7 +144,7 @@ def test_unrecorded_active_target_is_generic_and_not_added(joined):
 def test_private_sponsorship_tool_is_caller_scoped_and_qwen_only_opens(env):
     ledger, _, _, composer, api, _ = env
     ledger.join(mid(1))
-    ledger.sponsor(mid(1), mid(3))
+    delivered_sponsorship(ledger, mid(1), mid(3))
     tool = QueryTools(ledger, mid(1), private=True)
     result = tool.call("my_sponsorships", {"mode": "detail", "invitee": "Maker3"})
     assert result["status"] == "ok" and tool.sponsorship_report["rows"][0]["name"] == "Maker3 Test"
@@ -172,7 +172,7 @@ def test_private_sponsorship_tool_is_caller_scoped_and_qwen_only_opens(env):
 def test_sponsorship_question_rejects_answer_without_tool_result(env, prompt):
     ledger, _, _, composer, api, _ = env
     ledger.join(mid(1))
-    ledger.sponsor(mid(1), mid(3))
+    delivered_sponsorship(ledger, mid(1), mid(3))
     api.tool_response.return_value = {"role": "assistant", "content": "Maker3 opted in yesterday."}
     response = converse(ledger, composer, mid(1), prompt, private=True)
     assert response["outcome"] == "fallback"
@@ -190,7 +190,7 @@ def test_common_outgoing_invitation_phrases_require_the_private_register(prompt)
 def test_contextual_sponsorship_followup_can_refresh_the_private_register(env):
     ledger, _, _, composer, api, _ = env
     ledger.join(mid(1))
-    ledger.sponsor(mid(1), mid(3))
+    delivered_sponsorship(ledger, mid(1), mid(3))
     history = [{"role": "user", "content": "Who have I sponsored?"},
                {"role": "assistant", "content": "The Ledger opens your private sponsorship register."}]
     api.tool_response.side_effect = [

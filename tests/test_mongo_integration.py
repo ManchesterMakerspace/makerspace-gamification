@@ -14,6 +14,50 @@ from ledger.storage import connect
 
 @pytest.mark.mongo_integration
 @pytest.mark.skipif(not os.environ.get("LEDGER_TEST_MONGO_URI"), reason="Requires a disposable Mongo replica set")
+def test_private_kudos_delivery_commits_sponsorship_and_updates_original_receipts(env, monkeypatch):
+    from ledger.worker import Worker
+
+    _, _, source, _, api, slack = env
+    monkeypatch.setenv("SLACK_CHANNEL_ANOMALY", "CAUDIT")
+    slack.conversations_info.return_value = {"channel": {
+        "id": "CAUDIT", "is_member": True, "is_archived": False, "is_ext_shared": False}}
+    slack.chat_postMessage.side_effect = [
+        {"ok": True, "ts": ts} for ts in ("100.1", "101.2", "102.3")]
+    name = "ledger_test_" + uuid4().hex
+    store = connect(os.environ["LEDGER_TEST_MONGO_URI"], name)
+    try:
+        store.ready()
+        store.indexes()
+        ledger = Ledger(store, source)
+        ledger.seed()
+        worker = Worker(ledger, Composer(store, api), slack)
+        giver, target = str(oid(1)), str(oid(2))
+        ledger.join(giver)
+        ledger.kudos(giver, target, "Thanks", key="invite", invite=True, expected_participation=False)
+        assert worker.step("ledger_outbox", kinds=["invitation_status"])
+        assert not store.get("ledger_relationships", "sponsor:" + target)
+        assert worker.step("ledger_outbox", kinds=["kudos"])
+        key = "kudos:invite:recipient"
+        receipt = store.get("ledger_outbox", key)["invitation"]
+        assert receipt["dm_ts"] == "101.2" and receipt["inviter_message_ts"] == "100.1"
+        assert store.get("ledger_evidence", "kudos:invite")["invite"]
+        assert store.get("ledger_relationships", "sponsor:" + target)["at"] == receipt["sent_at"]
+        assert worker.step("ledger_outbox", kinds=["invitation_status"])
+        assert worker.step("ledger_outbox", kinds=["invitation_audit"])
+        ledger.join(target, invitation=key)
+        for kind in ("invitation_status", "invitation_audit"):
+            assert worker.step("ledger_outbox", kinds=[kind])
+        saved = store.get("ledger_outbox", key)["invitation"]
+        assert saved["inviter_outcome"] == saved["audit_outcome"] == "accepted"
+        assert [(c.kwargs["channel"], c.kwargs["ts"]) for c in slack.chat_update.call_args_list] == [
+            ("DU1", "100.1"), ("DU1", "100.1"), ("CAUDIT", "102.3")]
+    finally:
+        store.db.client.drop_database(name)
+        store.db.client.close()
+
+
+@pytest.mark.mongo_integration
+@pytest.mark.skipif(not os.environ.get("LEDGER_TEST_MONGO_URI"), reason="Requires a disposable Mongo replica set")
 def test_scheduled_invitation_source_reads_and_audit_receipt(env, monkeypatch):
     from datetime import datetime, timedelta, timezone
     from ledger import introductions, invitation_candidates, invitation_history, scheduled_invitations, storage
@@ -27,6 +71,8 @@ def test_scheduled_invitation_source_reads_and_audit_receipt(env, monkeypatch):
     clock = [datetime(2026, 12, 12, 15, 19, tzinfo=timezone.utc)]
     monkeypatch.setattr(introductions, "now", lambda: clock[0])
     monkeypatch.setattr(storage, "now", lambda: clock[0])
+    monkeypatch.setattr("ledger.invitation_audit.now", lambda: clock[0])
+    monkeypatch.setattr("ledger.worker.now", lambda: clock[0])
     name = "ledger_test_" + uuid4().hex
     store = connect(os.environ["LEDGER_TEST_MONGO_URI"], name)
     source = store.db.client[name + "_source"]
@@ -50,7 +96,7 @@ def test_scheduled_invitation_source_reads_and_audit_receipt(env, monkeypatch):
         scheduled_invitations.schedule(ledger, clock[0])
         assert worker.step("ledger_outbox", kinds=["invitation_prepare"])
         clock[0] += timedelta(minutes=5)
-        slack.chat_postMessage.side_effect = lambda **kwargs: {"ts": str(clock[0].timestamp())}
+        slack.chat_postMessage.side_effect = lambda **kwargs: {"ok": True, "ts": str(clock[0].timestamp())}
         assert worker.step("ledger_outbox", kinds=["invitation_slot"])
         assert slack.chat_postMessage.call_args.kwargs["channel"] == "DU2"
         slack.conversations_info.return_value = {"channel": {
@@ -170,7 +216,7 @@ def test_concurrent_introduction_reservation_delivery_and_consent(env, monkeypat
             list(pool.map(lambda _: intro.observe(ledger, member_id), range(8)))
         assert store.count('ledger_outbox', {'kind': 'intro_send'}) == 1
         assert store.count('ledger_relationships', {'kind': 'automatic_introduction_identity'}) == 1
-        slack.chat_postMessage.side_effect = lambda **kwargs: {'ts': str(now().timestamp())}
+        slack.chat_postMessage.side_effect = lambda **kwargs: {'ok': True, 'ts': str(now().timestamp())}
         def deliver(_):
             return Worker(ledger, composer, slack, bot_id='UBOT').step('ledger_outbox', kinds=['intro_send'])
         with ThreadPoolExecutor(max_workers=4) as pool:

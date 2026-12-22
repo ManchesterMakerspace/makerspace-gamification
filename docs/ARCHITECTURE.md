@@ -40,9 +40,10 @@ The delivery process also runs a separate scheduling thread for
 pages before claiming the local slot, member and Slack identity in one
 transaction. Durable invitation guards coordinate with queued sponsor,
 admin and kudos requests. The ordinary outbox handles channel disclosures
-and one reusable `invitation_audit` job per confirmed invitation. A concurrent
-response requeues the same job after its current lease finishes. Audit
-errors retry independently of consent and DM delivery.
+and one reusable `invitation_audit` job per invitation. The interactive worker
+delivers the inviter's editable `invitation_status` DM. A concurrent response
+requeues each affected job after its current lease finishes. Audit and status
+errors retry independently of consent and invitation delivery.
 
 By default, `POST /slack/events`, `/slack/commands`, and `/slack/interactions` use Bolt's signing-secret and timestamp verification plus a single-workspace check. With `SLACK_SOCKET_MODE=true`, one outbound Socket Mode consumer uses the same handlers and workspace checks, authenticated by an app-level token; HTTP callbacks are disabled. Accepted event/command work is persisted before acknowledgement. Modal actions validate and commit their short state transitions synchronously; generation and message delivery are asynchronous. Ingress has no LLM calls. `/health` checks the process; `/ready` checks both Mongo connections and replica-set/sharded topology on the Ledger connection, plus the socket connection when enabled, not collection permissions or worker health. See [Socket Mode configuration](SLACK.md#optional-socket-mode).
 
@@ -115,7 +116,7 @@ Packaged `ledger/prompts/<type>.json` files provide versioned defaults, with at 
 
 The composer applies allowlisted single-pass substitutions and persists the resulting text plus variation/personality/attitude, scope, and template identity before delivery. File defaults carry a version/content digest; legacy single-prompt database versions remain readable. Retry delivery never rerolls or advances selection history. Selection spacing follows reservation order, while network retries can arrive later. Rank-transition facts use stable slots, while member names, valid Slack mappings, current rank labels, and the deepest cleared prerequisite skill enrich appropriate notifications. Missing details are omitted by instruction. See [the prompt library](PROMPTS.md) for exact variables and publication behavior.
 
-Sponsor invitations use one `sponsor_invitation` relationship per inviter/recipient pair. The legacy recipient-global `sponsor` relationship remains the first-sponsor recruitment-credit authority. Private reports join invitation rows to live participant state and consent evidence, save a retry snapshot, and render authoritative Slack tables in Python. The private `my_sponsorships` conversation tool exposes only the caller's invitees; Qwen receives routing metadata and supplies a fact-free opener. `ledger init` backfills legacy canonical rows idempotently.
+A confirmed Slack DM creates the `sponsor_invitation` relationship for an eligible inviter/recipient pair in the delivery transaction. Pending requests and outreach guards confer no credit. The legacy recipient-global `sponsor` relationship remains the first-sponsor recruitment-credit authority. Private reports join invitation rows to live participant state and consent evidence, save a retry snapshot, and render authoritative Slack tables in Python. The private `my_sponsorships` conversation tool exposes only the caller's invitees; Qwen receives routing metadata and supplies a fact-free opener. `ledger init` backfills legacy canonical rows idempotently.
 
 The vLLM adapter uses `POST <base-url>/chat/completions` at `/v1/chat/completions`, system/user messages, non-streaming output, one attempt, a two-second connection timeout and fifteen-second response deadline. Compose defaults to `http://ledger-ai:8000/v1`; standalone Python defaults to `http://localhost:8000/v1`. The served model is `nvidia/Qwen3.8-27B-NVFP4`, configurable through `LEDGER_LLM_MODEL` as a served-name alias. Requests send `chat_template_kwargs: {"enable_thinking": false}` so Qwen spends the small generation budget on the member-facing reply. `choices[0].message.content` is accepted only as nonblank bounded text with a successful stop; reasoning fields are never sent to Slack. API errors, truncation, malformed data, hidden-reasoning markers, and tool-call output use the audience-specific canned fallback. There is no provider switching.
 

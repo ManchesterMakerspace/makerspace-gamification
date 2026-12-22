@@ -213,8 +213,15 @@ def test_pending_and_lapsed_recipients_can_receive_kudos_and_requested_invitatio
     assert store.get("ledger_outbox", key)["submission_result"]["status"] == "accepted"
     evidence = store.get("ledger_evidence", "kudos:async-send")
     assert evidence["xp_awarded"] == participating
+    assert not store.get("ledger_relationships", "sponsor:" + recipient)
+    assert worker.step("ledger_outbox", kinds=["kudos"])
     if not participating:
         assert store.get("ledger_relationships", "sponsor:" + recipient)
-    assert worker.step("ledger_outbox", kinds=["kudos"])
     assert slack.chat_postMessage.call_args.kwargs["channel"] == "DU2"
     assert store.get("ledger_outbox", "kudos:async-send:recipient")["status"] == "done"
+    if not participating:
+        assert worker.step("ledger_outbox", kinds=["kudos_submission_reply"])
+        assert slack.chat_postMessage.call_count == 1
+        assert worker.step("ledger_outbox", kinds=["invitation_status"])
+        assert slack.chat_postMessage.call_args.kwargs["channel"] == "DU1"
+        assert "sent successfully" in slack.chat_postMessage.call_args.kwargs["text"]

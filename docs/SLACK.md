@@ -20,8 +20,8 @@ ignores what you said. Disable observation in `/ledger preferences` to stop
 automatic invitations. Use `/ledger leave` to confirm an opt-out even if you
 never joined. No additional Slack scopes or callback URLs are required.
 
-Everyone with access to **#ledger-audit** can see invited Slack IDs, send
-times and responses, including dedicated human invitations. Review channel
+Everyone with access to **#ledger-audit** can see inviter and invitee Slack IDs,
+delivery results, times and responses for dedicated invitations. Review channel
 access before deployment. Invite the bot manually. Keep the existing
 message and membership event subscriptions for public and private channels
 and DMs. See [invitation audit behavior](INTRODUCTIONS.md#invitation-audit).
@@ -288,7 +288,7 @@ The invitation picker searches source first/last-name tokens case-insensitively,
 
 `/ledger invite @member [chat|rank:<slot>]` is the existing invitation to a game channel for an opted-in member. Bare `/ledger invite` returns that usage immediately. To invite someone to opt in, an eligible admin uses `/ledger-admin invite`; a participant can use `/ledger sponsor @member`. Picker requests use `/slack/interactions`; slash commands use `/slack/commands`.
 
-`/ledger sponsor` without a mention sends the caller a private, newest-first table of everyone they invited, with the invitation date, current opt-in state, latest opt-in date and latest opt-out date. Large registers continue across messages without dropping rows. `/ledger sponsor @member` shows those facts without resending when the caller already invited that member; otherwise it records and sends an eligible invitation. Each inviter has a separate history record, while the first canonical sponsor retains recruitment credit. Requested kudos invitations count; admin consent and game-channel invitations do not. Dates display in `America/New_York`; records remain UTC. The same caller-owned data is available through private DM questions such as “Who have I sponsored?” Shared-channel questions reveal no sponsorship facts.
+`/ledger sponsor` without a mention sends the caller a private, newest-first table of everyone they invited, with the invitation date, current opt-in state, latest opt-in date and latest opt-out date. Large registers continue across messages without dropping rows. `/ledger sponsor @member` shows those facts without resending when the caller already invited that member; otherwise it queues an eligible invitation and privately reports its status. Slack confirmation of the private DM adds the invitation to the register. An acceptance or decline updates the inviter’s status DM. Each inviter has a separate history record, while the first canonical sponsor retains recruitment credit. Only confirmed sponsor and eligible kudos invitations count toward sponsorship. Dates display in `America/New_York`; records remain UTC. The same caller-owned data is available through private DM questions such as “Who have I sponsored?” Shared-channel questions reveal no sponsorship facts.
 
 See [recruitment and opt-in](RECRUITMENT.md) for participant reminders and invitation follow-ups.
 

@@ -29,7 +29,8 @@ from . import invitation_notices, scheduled_invitations, suggestions
 
 CHANNEL_KINDS = ["remove", "invite", "provision_slot", "review_channel_invite", "intro_maintain"]
 RESULT_KINDS = ["summary_flush", "summary_delivery"]
-INTERACTIVE_KINDS = ["conversation", "guidance", "community_count_reply", "sponsor_report", "kudos_submit", "kudos_submission_reply"]
+INTERACTIVE_KINDS = ["conversation", "guidance", "community_count_reply", "sponsor_report", "kudos_submit",
+                     "kudos_submission_reply", "invitation_status"]
 HOME_KINDS = ["home_publish", "home_profile_photo"]
 AVATAR_KINDS = ["avatar_generate", "avatar_reference"]
 RECONCILE_INTERVAL_SECONDS = 13 * 60

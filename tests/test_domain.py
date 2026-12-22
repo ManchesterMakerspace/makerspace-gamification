@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from conftest import oid
+from conftest import delivered_sponsorship, oid
 from ledger.domain import ConsentChanged, Denied
 from ledger.rules import attainable_rank, default_rules, validate_rules
 from ledger.storage import now
@@ -203,7 +203,7 @@ def test_expiration_and_earned_or_prepaid_coverage(joined):
 def test_recruitment_requires_new_verified_milestone(joined):
     l, _, source, *_ = joined
     giver, recruit = str(oid(1)), str(oid(3))
-    l.sponsor(giver, recruit)
+    delivered_sponsorship(l, giver, recruit)
     source.data["volunteer_credits"].append({"_id": oid(601), "member_id": oid(3), "status": "approved", "credit_value": 1, "created_at": now() - timedelta(days=1)})
     l.join(recruit, giver)
     l.reconcile(recruit, historical=True)

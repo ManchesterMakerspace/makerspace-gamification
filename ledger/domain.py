@@ -390,13 +390,14 @@ class Ledger:
         eligible = participating and not pair_receipts and len(daily_receipts) < 5
         # An excluded account may receive ordinary kudos, but the invitation
         # choice is silently suppressed and never becomes an invitation record.
-        invite = bool(invite and not self.is_ineligible(giver) and not self.is_ineligible(recipient))
+        invite = bool(invite and not participating and not self.is_ineligible(giver) and not self.is_ineligible(recipient))
         if invite:
             from .invitation_history import record
             record(self.store, recipient, self.sources.slack_id(recipient), block="peer_invitation")
         evidence = {"_id": f"kudos:{key}", "kind": "kudos", "giver": giver, "recipient": recipient,
                     "message": message, "emoji": selected_emoji(emoji), "shop": shop, "tool": tool, "shop_name": (shop_doc or {}).get("name"),
-                    "tool_name": (tool_doc or {}).get("name"), "public": bool(public), "invite": bool(invite),
+                    "tool_name": (tool_doc or {}).get("name"), "public": bool(public),
+                    "invitation_requested": invite, "invite": False,
                     "participating_at_submission": participating, "xp_awarded": bool(eligible),
                     "at": now(), "day": day, "week": week, "deliveries": {},
                     "result_summary": True, "action_id": f"kudos:{key}"}
@@ -416,53 +417,40 @@ class Ledger:
                 from .result_summaries import collect
                 collect(self, evidence["action_id"], recipient, "kudos", {"award_id": award_id,
                         "xp_change": award["delta"], "xp_total": self.participant(recipient)["xp"]}, award_id)
-        if invite and not participating and self.active(giver):
-            self._sponsor(giver, recipient, notify=False, source="kudos_invitation")
         for audience in ["recipient"] + (["shared"] if public else []):
             enqueue(self.store, "ledger_outbox", f"{evidence['_id']}:{audience}", "kudos",
                     {"evidence": evidence["_id"], "audience": audience, "member_id": recipient, "peer_kudos": True})
+        if invite:
+            from .invitation_audit import request
+            request(self, f"{evidence['_id']}:recipient", giver, sponsor=self.active(giver))
         from .result_summaries import finish_action, track_kudos
         evidence["summary_id"] = track_kudos(self, evidence)
         self.store.put("ledger_evidence", evidence)
         finish_action(self, evidence["action_id"])
         return evidence
 
-    def sponsor(self, giver, recipient, *, source="sponsor_command"):
-        return self.tx("_sponsor", giver, recipient, source=source)
+    def sponsor(self, giver, recipient):
+        return self.tx("_sponsor", giver, recipient)
 
-    def _sponsor(self, giver, recipient, notify=True, *, source="sponsor_command"):
+    def _sponsor(self, giver, recipient):
         self.require(giver)
         if self.is_ineligible(recipient):
             return None
-        if source == "kudos_invitation":
-            from .kudos import require_recipient
-            require_recipient(self, recipient)
-        if giver == recipient or (source != "kudos_invitation" and not self.sources.good_standing(recipient)):
+        if giver == recipient or not self.sources.good_standing(recipient):
             raise Denied("Choose another linked member in good standing.")
         from .sponsorships import invitation_key
         invitation_id = invitation_key(giver, recipient)
         invitation = self.store.get("ledger_relationships", invitation_id)
-        key = f"sponsor:{recipient}"
-        existing = self.store.get("ledger_relationships", key)
         if invitation:
-            return existing or invitation
+            return invitation
         if self.active(recipient):
             raise Denied("That member cannot receive a sponsorship invitation.")
         self.touch(giver)
-        invited_at = now()
         from .invitation_history import record
         record(self.store, recipient, self.sources.slack_id(recipient), block="peer_invitation")
-        if existing:
-            rel = existing
-        else:
-            rel = {"_id": key, "kind": "sponsor", "giver": giver, "recipient": recipient,
-                   "status": "pending", "at": invited_at}
-            self.store.put("ledger_relationships", rel)
-        self.store.put("ledger_relationships", {"_id": invitation_id, "kind": "sponsor_invitation",
-            "giver": giver, "recipient": recipient, "at": invited_at, "source": source})
-        if notify:
-            self.notify(recipient, "invitation", {"sponsor": giver}, invitation_id, exception=True)
-        return rel
+        from .invitation_audit import request
+        self.notify(recipient, "invitation", {"sponsor": giver}, invitation_id, exception=True)
+        request(self, "dm:" + invitation_id, giver, sponsor=True)
 
     def _recruitment(self, member_id, at, *, action_id=None):
         p = self.participant(member_id)

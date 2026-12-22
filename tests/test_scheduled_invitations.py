@@ -35,10 +35,12 @@ def rig(env, monkeypatch):
     for mod in (intro, storage):
         monkeypatch.setattr(mod, "now", lambda: clock[0])
     monkeypatch.setattr("ledger.domain.now", lambda: clock[0])
+    monkeypatch.setattr("ledger.invitation_audit.now", lambda: clock[0])
+    monkeypatch.setattr("ledger.worker.now", lambda: clock[0])
     monkeypatch.setattr("ledger.suggestion_history.now", lambda: clock[0])
     for person in source.data["members"]:
         person["expirationTime"] = int((clock[0] + timedelta(days=60)).timestamp() * 1000)
-    slack.chat_postMessage.side_effect = lambda **_: {"ts": str(clock[0].timestamp())}
+    slack.chat_postMessage.side_effect = lambda **_: {"ok": True, "ts": str(clock[0].timestamp())}
     slack.conversations_history.return_value = {"messages": []}
     worker = Worker(ledger, composer, slack, bot_id="UBOT")
     worker.clock = clock
@@ -345,9 +347,9 @@ def test_definite_rejection_can_retry_same_recipient_in_the_minute(rig):
     w.slack.chat_postMessage.side_effect = [
         SlackApiError("denied", SlackResponse(client=None, http_verb="POST", api_url="test",
             req_args={}, data={"error": "ratelimited"}, headers={"Retry-After": "10"}, status_code=429)),
-        {"ts": str(w.clock[0].timestamp() + 10)}]
+        {"ok": True, "ts": str(w.clock[0].timestamp() + 10)}]
     send(w)
-    assert not w.store.select("ledger_outbox", {"kind": "invitation_audit"})
+    assert w.store.select("ledger_outbox", {"kind": "invitation_audit"})[0]["payload"]["outcome"] == "failed"
     w.clock[0] += timedelta(seconds=10)
     send(w)
     calls = [c.kwargs for c in w.slack.chat_postMessage.call_args_list]

@@ -14,7 +14,7 @@ Copy `.env.example` to `.env` and supply:
 | --- | --- |
 | `MLAB_URI`, `LEDGER_URI` | Reachable Mongo URIs with separate [restricted database credentials](MONGODB_ACCESS.md) |
 | `SLACK_*` | Bot token, signing secret, workspace ID, and bot user ID from the installed app |
-| `SLACK_CHANNEL_ANOMALY` | Existing internal audit channel name or ID, default `ledger-audit`. Invite the bot and review member access before starting delivery. All dedicated invitation receipts identify recipients here. |
+| `SLACK_CHANNEL_ANOMALY` | Existing internal audit channel name or ID, default `ledger-audit`. Invite the bot and review member access before starting delivery. All dedicated invitation receipts identify the inviter and invitee and show send success and the response. |
 | `LEDGER_AUTO_INTRODUCTIONS_ENABLED` | Default `false`. Independently enables future first checkout and renewal offers. |
 | `LEDGER_SCHEDULED_INVITATIONS_ENABLED` | Default `false`. Enables daily 10:24 AM and 6:06 PM Eastern slots and approved channel disclosures. |
 | `LEDGER_INVITATION_NOTICE_CHANNEL_IDS` | Comma-separated approved channel IDs, default empty. With observation on, the bot publishes one notice per approved joined channel. |

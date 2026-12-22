@@ -37,7 +37,7 @@ def fake_connection(raw, *, status=200, content_type='text/plain; charset=utf-8'
 
 def test_bundled_matrix_codifies_roles_and_seed_economy():
     matrix = bundled_matrix()
-    assert matrix['version'] == '57'
+    assert matrix['version'] == '58'
     assert "Tool photo:100 XP" in matrix["text"]
     root = ElementTree.fromstring(matrix['text'])
     kudos = root.find('kudos').text
@@ -196,7 +196,9 @@ def test_anomaly_policy_separates_reader_access_staff_authority_and_game_consent
     assert 'Anomaly staff rights match admin,independent of game opt-in' in root.find("roles/role[@id='board_member']").text
     assert 'expired allowed' in root.find("roles/role[@id='board_member']").text
     assert 'Anomaly-channel replies/alerts are aggregate-only' in root.find('channels').text
-    assert 'invitation receipts in #ledger-audit show Slack ID,sent time & outcome only' in root.find('channels').text
+    assert '#ledger-audit:inviter & invitee Slack IDs,time,send success,outcome only' in root.find('channels').text
+    assert 'Edit audit & inviter DM on delivery/acceptance/decline' in root.find('channels').text
+    assert 'Count only Slack-confirmed DM invites' in root.find('kudos').text
     assert 'Small cohorts are suppressed in Python' in root.find('privacy').text
     assert 'no AI schema/data/access changes' in root.find('privacy').text
 
