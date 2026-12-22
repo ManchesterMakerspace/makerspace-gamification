@@ -1,4 +1,11 @@
+x-ledger-log-mount: &ledger-log-mount
+  type: bind
+  source: ${LEDGER_LLM_LOG_DIR:-/var/log/makerspace-ledger/}
+  target: /var/log/makerspace-ledger
+
 x-ledger-environment: &ledger-environment
+  LEDGER_LLM_LOG_DIR: /var/log/makerspace-ledger
+  LEDGER_SUGGESTIONS_IDLE_POLL_SECONDS: ${LEDGER_SUGGESTIONS_IDLE_POLL_SECONDS:-30}
   # Explicit pass-through keeps tunnel/download credentials out of bot containers.
   MLAB_URI: ${MLAB_URI:-}
   LEDGER_URI: ${LEDGER_URI:-}
@@ -91,6 +98,7 @@ services:
     command: ["ledger", "worker", "--queue", "avatars"]
     volumes:
       - avatar-spool:/var/lib/ledger-avatars
+      - *ledger-log-mount
     restart: unless-stopped
 
   ledger-image:
@@ -123,6 +131,8 @@ services:
 
   ledger-web:
     build: .
+    volumes:
+      - *ledger-log-mount
     environment:
       <<: *ledger-environment
       SLACK_SOCKET_MODE: ${SLACK_SOCKET_MODE:-false}
@@ -136,6 +146,8 @@ services:
     restart: unless-stopped
   ledger-accounting:
     build: .
+    volumes:
+      - *ledger-log-mount
     environment:
       <<: *ledger-environment
       MQTT_CLIENT_ID: ledger-accounting
@@ -152,34 +164,45 @@ services:
     command: ["ledger", "worker", "--queue", "outbox"]
     volumes:
       - avatar-spool:/var/lib/ledger-avatars
+      - *ledger-log-mount
     # AI startup/outages must not block delivery via canned fallbacks.
     restart: unless-stopped
   ledger-channels:
     build: .
+    volumes:
+      - *ledger-log-mount
     environment: *ledger-environment
     command: ["ledger", "worker", "--queue", "channels"]
     restart: unless-stopped
 
   ledger-results:
     build: .
+    volumes:
+      - *ledger-log-mount
     environment: *ledger-environment
     command: ["ledger", "worker", "--queue", "results"]
     restart: unless-stopped
 
   ledger-interactive:
     build: .
+    volumes:
+      - *ledger-log-mount
     environment: *ledger-environment
     command: ["ledger", "worker", "--queue", "interactive"]
     restart: unless-stopped
 
   ledger-suggestions:
     build: .
+    volumes:
+      - *ledger-log-mount
     environment: *ledger-environment
     command: ["ledger", "worker", "--queue", "suggestions"]
     restart: unless-stopped
 
   ledger-engagement:
     build: .
+    volumes:
+      - *ledger-log-mount
     environment: *ledger-environment
     command: ["ledger", "worker", "--queue", "engagement"]
     restart: unless-stopped

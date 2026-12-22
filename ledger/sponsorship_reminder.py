@@ -183,6 +183,7 @@ def prompt_preview(composer, template, facts):
 
 
 PENDING_REMINDER_FIELDS = ("reminder_pending_id", "reminder_pending_selection", "reminder_pending_text",
+    "reminder_pending_llm_calls",
     "reminder_pending_category", "reminder_pending_slack_id", "reminder_pending_consent_generation",
     "reminder_pending_variant_index")
 
@@ -221,7 +222,7 @@ def reminder_text(composer, template, facts, member_id, *, category, participant
         if persist_selection:
             pending_id = uuid4().hex
             values = {"reminder_pending_id": pending_id, "reminder_pending_selection": selection,
-                "reminder_pending_text": None, "reminder_pending_category": category,
+                "reminder_pending_text": None, "reminder_pending_llm_calls": None, "reminder_pending_category": category,
                 "reminder_pending_slack_id": slack_id,
                 "reminder_pending_consent_generation": generation,
                 "reminder_pending_variant_index": selection["reminder_variant_index"]}
@@ -236,7 +237,8 @@ def reminder_text(composer, template, facts, member_id, *, category, participant
     if not isinstance(text, str) or not text.strip() or len(text) > 1000 or re.search(r"<!?(?:channel|here|everyone)\b", text, re.I):
         text = template["fallback"]
     if persist_selection:
-        if not save_pending_reminder(ledger, member_id, {"reminder_pending_text": text},
+        calls = composed.get("llm_calls") if text == composed.get("text") else None
+        if not save_pending_reminder(ledger, member_id, {"reminder_pending_text": text, "reminder_pending_llm_calls": calls},
                                      expected_generation=generation, expected_pending_id=pending_id):
             raise RuntimeError("Reminder composition was superseded before it could be saved.")
     return text, None, selection["reminder_variant_index"], pending_id
@@ -258,7 +260,7 @@ def has_recent_reminder(participant, at=None, slack_id=None):
 REMINDER_FIELDS = {"reminder_ts", "reminder_sent_at", "reminder_channel", "reminder_slack_id",
     "reminder_consent_generation", "reminder_accepted_template", "reminder_variant_index",
     "reminder_variant_category", "reminder_variant_used_at", "reminder_followup_event",
-    "reminder_followup_member_id", "reminder_followup_text", "reminder_followup_at",
+    "reminder_followup_member_id", "reminder_followup_text", "reminder_followup_llm_calls", "reminder_followup_at",
     "reminder_followup_restore_needed", *PENDING_REMINDER_FIELDS}
 
 
@@ -279,7 +281,7 @@ def merge_reminder_receipt(ledger, member_id, values, *, expected_generation=Non
         if preserve_followup and participant.get("reminder_followup_event") in (
                 "invitation_accepted_pending", "invitation_accepted"):
             for field in ("reminder_followup_event", "reminder_followup_member_id", "reminder_followup_text",
-                          "reminder_followup_at", "reminder_followup_restore_needed"):
+                          "reminder_followup_at", "reminder_followup_llm_calls", "reminder_followup_restore_needed"):
                 update.pop(field, None)
         if clear_pending_id is not None and participant.get("reminder_pending_id") == clear_pending_id:
             for field in PENDING_REMINDER_FIELDS:
@@ -471,7 +473,7 @@ def run(ledger, composer, slack, args, *, stdout=None, stderr=None):
                         "reminder_accepted_template": deepcopy(variants["invitation_accepted"]),
                         "reminder_variant_index": variant_index, "reminder_variant_category": category,
                         "reminder_variant_used_at": stamp, "reminder_followup_event": None,
-                        "reminder_followup_member_id": None, "reminder_followup_text": None,
+                        "reminder_followup_member_id": None, "reminder_followup_text": None, "reminder_followup_llm_calls": None,
                         "reminder_followup_at": None}, expected_generation=generation,
                         clear_pending_id=pending_id)
                     totals["mongo_updated"] += int(saved)
@@ -528,7 +530,7 @@ def run(ledger, composer, slack, args, *, stdout=None, stderr=None):
                 "reminder_accepted_template": deepcopy(variants["invitation_accepted"]),
                 "reminder_variant_index": variant_index, "reminder_variant_category": category,
                 "reminder_variant_used_at": stamp, "reminder_followup_event": None,
-                "reminder_followup_member_id": None, "reminder_followup_text": None,
+                "reminder_followup_member_id": None, "reminder_followup_text": None, "reminder_followup_llm_calls": None,
                 "reminder_followup_at": None}, expected_generation=generation,
                 clear_pending_id=pending_id)
             totals["mongo_updated"] += int(saved)

@@ -115,6 +115,24 @@ def test_generation_activation_notice_and_metrics(setup, capsys):
     runtime.unload.assert_called_once()
 
 
+def test_prompt_measurements_follow_activation_and_are_separate_from_diffusion(setup):
+    from test_messages import server
+    _, store, _, _, _, worker, pipeline, job, member = setup
+    data = {"count": 512, "choices": [{"message": {"content": "An artisan in a workshop."}, "finish_reason": "stop"}],
+            "usage": {"completion_tokens": 10, "prompt_tokens": 90, "total_tokens": 100}}
+    with server(data) as (api, calls):
+        worker.composer.api = api
+        pipeline.generate(job)
+    row = avatars.current(store, member)
+    saved = store.get("ledger_avatars", "job:" + job["_id"])
+    assert saved["token_usage"] == row["token_usage"] and len(calls) == 2
+    measurement, = row["token_usage"]["prompt_generation"]["llm_calls"]
+    assert measurement["operation"] == "avatar_prompt"
+    assert measurement["completion_tokens"] == 10 and measurement["tokens_per_second"] > 0
+    assert measurement["decode_tokens_per_second"] is None
+    assert saved["diffusion_metrics"] == {"peak_memory_mb": 42}
+
+
 def test_partial_upload_retries_without_inference(setup):
     ledger, store, api, slack, runtime, worker, pipeline, job, member = setup
     slack.files_upload_v2.side_effect = [{"files": [{"id": "F_FULL"}]}, OSError(), {"files": [{"id": "F_SMALL"}]}]

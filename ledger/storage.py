@@ -113,7 +113,7 @@ class MongoStore:
                 if attempt == 2:
                     raise
 
-    def claim(self, collection, clock=None, kinds=None, exclude=None):
+    def claim(self, collection, clock=None, kinds=None, exclude=None, *, prioritize=False):
         clock = clock or now()
         query = {"status": {"$in": ["pending", "working"]}, "available_at": {"$lte": clock}}
         if kinds:
@@ -124,7 +124,8 @@ class MongoStore:
             query,
             {"$set": {"status": "working", "lease": str(uuid4()),
                       "available_at": clock + timedelta(seconds=120)}, "$inc": {"attempts": 1}},
-            sort=[("available_at", ASCENDING)], return_document=ReturnDocument.AFTER)
+            sort=([("payload.priority", -1)] if prioritize else []) + [("available_at", ASCENDING)],
+            return_document=ReturnDocument.AFTER)
 
     def ready(self):
         self.db.command("ping")
@@ -333,14 +334,14 @@ class MemoryStore:
                 self.data = previous
                 raise
 
-    def claim(self, collection, clock=None, kinds=None, exclude=None):
+    def claim(self, collection, clock=None, kinds=None, exclude=None, *, prioritize=False):
         clock = clock or now()
         with self.lock:
             jobs = self.select(collection, {"status": {"$in": ["pending", "working"]}, "available_at": {"$lte": clock}})
             jobs = [j for j in jobs if (not kinds or j["kind"] in kinds) and (not exclude or j["kind"] not in exclude)]
             if not jobs:
                 return None
-            job = min(jobs, key=lambda j: j["available_at"])
+            job = min(jobs, key=lambda j: (not (prioritize and j["payload"].get("priority")), j["available_at"]))
             job.update(status="working", lease=str(uuid4()), available_at=clock + timedelta(seconds=120), attempts=job.get("attempts", 0) + 1)
             self.put(collection, job)
             return job

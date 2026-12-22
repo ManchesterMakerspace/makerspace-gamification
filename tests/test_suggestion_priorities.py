@@ -99,6 +99,7 @@ def test_nightly_facilities_suggestion_rechecks_attendance_tickets_and_the_next_
         return store.get(s.COLLECTION, MEMBER)
     def refresh(key):
         class_feed_clock.return_value += 15 * 60
+        monkeypatch.setattr(s, "now", lambda: at + timedelta(seconds=class_feed_clock.return_value))
         s.queue(store, "suggestion_generate", MEMBER, key)
         one(w, "suggestion_generate")
         return saved()

@@ -7,6 +7,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .domain import Denied, Ledger
+from .llm_metrics import capture
 from .rules import amount
 from .storage import enqueue, now
 
@@ -119,7 +120,7 @@ class Engagement:
             docs.append(doc)
         return docs
 
-    def commit(self, proposal, key):
+    def commit(self, proposal, key, *, metrics=None):
         def run(s):
             d = Ledger(s, self.l.sources)
             service = Engagement(d)
@@ -180,6 +181,8 @@ class Engagement:
                       "at": stamp, "day": day, "status": "audit_only", "consent_generation": p.get("consent_generation", 0)}
             from .messages import member_text
             record["reason"] = member_text(record["reason"])
+            if metrics:
+                record.update(metrics.fields())
             for doc in docs:
                 doc.update(status="evaluated", decision=record["_id"])
                 s.put("ledger_evidence", doc)
@@ -235,12 +238,13 @@ class Engagement:
             "Ordinary gratitude or similar wording is insufficient. No member IDs beyond the recorded authors, no mentions."},
             {"role": "user", "content": json.dumps({"observations": safe, "recent_warnings": [
                 {"at": w.get("delivered_at"), "evidence": w["evidence"]} for w in self.l.store.select("ledger_evidence", {"kind": "ai_decision", "member_id": member, "category": "imitation_warning"}) if w.get("delivered_at") and now() - w["delivered_at"] <= timedelta(days=7)]}, default=str)}]
-        output = api.complete(messages, 0.2, 600)
+        with capture("engagement") as metrics:
+            output = api.complete(messages, 0.2, 600)
         proposal = json.loads(output)
         if proposal.get("member_id") != member or not set(proposal.get("evidence", [])) <= set(refs):
             raise Denied("The System proposal changed authorship or evidence.")
         try:
-            result = self.commit(proposal, key)
+            result = self.commit(proposal, key, metrics=metrics)
         except (Denied, ValueError) as error:
             def rejected(s):
                 for doc in docs:

@@ -24,6 +24,7 @@ import requests
 from slack_sdk.errors import SlackApiError
 
 from .domain import Denied, enqueue_home_refresh
+from .llm_metrics import capture
 from .prompt_library import render, variables_for
 from .sources import object_id, sid
 from .storage import enqueue, now
@@ -593,15 +594,16 @@ class AvatarPipeline:
                     # private copy so avatar composition cannot alter ordinary chat.
                     prompt_api = copy(self.w.composer.api)
                     prompt_api.deadline = prompt_timeout()
-                    result = prompt_api.complete_with_usage(row["composition_messages"], temperature=0.5,
-                        max_tokens=768, content_limit=4000, deadline=prompt_api.deadline)
+                    with capture("avatar_prompt") as metrics:
+                        result = prompt_api.complete_with_usage(row["composition_messages"], temperature=0.5,
+                            max_tokens=768, content_limit=4000, deadline=prompt_api.deadline)
                     prompt = result["content"]
                     if not safe_text(prompt, 4000) or len(prompt) > 4000:
                         raise ValueError("Invalid avatar prompt")
                     # Raw chat need not outlive its source TTL after composition.
                     sanitized = {k: v for k, v in row["context"].items() if k != "chat"}
                     row = self.save(job, {"prompt": prompt, "context": sanitized, "composition_messages": [],
-                        "token_usage": {"prompt_generation": result["usage"]}})
+                        "token_usage": {"prompt_generation": {**result["usage"], **metrics.fields()}}})
             if needs_image:
                 with phase(job, "image_request"):
                     if self.runtime is None:
@@ -811,14 +813,15 @@ def save_reference(worker, job):
     data = download(file["url_private"], getattr(worker.slack, "token", ""), MAX_REFERENCE_BYTES)
     image = raster(data)
     from .image_captioning import describe_image
-    description = describe_image(worker.composer.api, png(image), "image/png")
+    with capture("avatar_reference") as metrics:
+        description = describe_image(worker.composer.api, png(image), "image/png")
     def write(s):
         pipeline.live(job, s)
         p = s.get("ledger_participants", member)
         p["avatar_generation"] = p.get("avatar_generation", 0) + 1
         s.put("ledger_participants", p)
         s.put(COLLECTION, {"_id": "reference:" + member, "kind": "reference", "member_id": member,
-            "file_id": file["id"], "description": description, "sha256": hashlib.sha256(data).hexdigest(), "at": now()})
+            **metrics.fields(), "file_id": file["id"], "description": description, "sha256": hashlib.sha256(data).hexdigest(), "at": now()})
         cancel(type(worker.ledger)(s, worker.ledger.sources), member, exclude=job["_id"])
         request(type(worker.ledger)(s, worker.ledger.sources), member, "reference:" + job["_id"])
     worker.store.atomic(write)

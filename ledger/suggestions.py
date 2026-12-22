@@ -4,12 +4,13 @@ import json
 import logging
 import os
 import time as monotonic_time
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import requests
 from slack_sdk.errors import SlackApiError
 
 from .domain import Denied, Ledger
+from .llm_metrics import capture
 from .engagement import enabled as observation_enabled
 from .result_summaries import SummaryBusy
 from .storage import enqueue, now
@@ -18,7 +19,9 @@ from . import suggestion_history as history
 from .suggestion_text import compose, digest, member_context
 
 COLLECTION = "ledger_checkout_suggestions"
-KINDS = ["suggestion_scan", "suggestion_generate", "suggestion_delivery", "suggestion_history", "suggestion_recheck"]
+KINDS = ["suggestion_scan", "suggestion_generate", "suggestion_render", "suggestion_delivery",
+         "suggestion_history", "suggestion_recheck"]
+GENERATION_INTERVAL = timedelta(minutes=5)
 LOG = logging.getLogger(__name__)
 
 
@@ -70,6 +73,40 @@ def backfill(ledger, run_id):
     return {"run_id": run_id, "queued": state["queued"]}
 
 
+def _queue_page(s, state, page):
+    # Save the BSON cursor with the page, so a missing outbox row is recoverable.
+    state.update(page=page, job="suggestion-scan:" + state["day"] + ":" + str(uuid4()))
+    enqueue(s, "ledger_outbox", state["job"], "suggestion_scan", page)
+    s.put("ledger_catalog", state)
+
+
+def _recover_scan(s, state, clock):
+    job = s.get("ledger_outbox", state["job"]) if state.get("job") else None
+    if job and job.get("kind") == "suggestion_scan":
+        if job.get("status") in ("pending", "working"):
+            # claim() reclaims expired leases. Never steal an active page.
+            return
+        page = state.get("page") or job.get("payload")
+        if page and page.get("since") and page.get("until"):
+            job.update(status="pending", attempts=0, payload=page, available_at=clock, last_error=None)
+            job.pop("lease", None)
+            s.put("ledger_outbox", job)
+            state["page"] = page
+            s.put("ledger_catalog", state)
+            return "requeued"
+    page = state.get("page")
+    if not page:
+        # Legacy scans stored the upper bound only in the outbox. Replay from
+        # the last completed cutoff with fresh page IDs and the same daily keys.
+        state["replay"] = True
+        root = s.get("ledger_outbox", "suggestion-scan:" + state["day"]) or {}
+        original = root.get("payload") or {}
+        page = {"since": state.get("through") or original.get("since") or clock - timedelta(days=1),
+                "until": original.get("until") or clock}
+    _queue_page(s, state, page)
+    return "restored"
+
+
 def schedule(ledger, clock):
     if not enabled() or paused(ledger.store):
         return
@@ -81,21 +118,17 @@ def schedule(ledger, clock):
         if state.get("day") == day.isoformat() and not state.get("running"):
             return
         if state.get("running"):
-            # Recover a failed discovery page without losing its original window.
-            job = s.get("ledger_outbox", state["job"])
-            if job and job["status"] == "failed":
-                job.update(status="pending", attempts=0, available_at=clock + timedelta(minutes=2))
-                s.put("ledger_outbox", job)
-            return
+            state.setdefault("day", day.isoformat())
+            return _recover_scan(s, state, clock)
         since = state.get("through") or clock - timedelta(days=1)
-        job_id = "suggestion-scan:" + day.isoformat()
-        enqueue(s, "ledger_outbox", job_id, "suggestion_scan", {"since": since, "until": clock})
-        s.put("ledger_catalog", {"_id": "suggestion-scan", "day": day.isoformat(), "running": True,
-                                 "through": since, "job": job_id})
+        _queue_page(s, {"_id": "suggestion-scan", "day": day.isoformat(), "running": True,
+                        "through": since}, {"since": since, "until": clock})
         if observation_enabled("OBSERVATION"):
             run = day.isoformat()
             s.put("ledger_catalog", {"_id": "suggestion-history:" + run, "remaining": history.enqueue_page(s, run)})
-    ledger.store.atomic(start)
+    recovered = ledger.store.atomic(start)
+    if recovered:
+        LOG.warning("Suggestion scan page %s, keeping last completed cutoff", recovered)
 
 
 def scan(worker, job):
@@ -110,8 +143,13 @@ def scan(worker, job):
         state = s.get("ledger_catalog", "suggestion-scan")
         if not state or state.get("job") != job["_id"] or not state.get("running"):
             return
+        live = s.get("ledger_outbox", job["_id"])
+        if not live or live["status"] != "working" or live.get("lease") != job.get("lease"):
+            return
         for source_id, ids in members.items():
             member = str(source_id)
+            if state.get("replay") and s.get("ledger_outbox", f"suggestion_generate:{member}:{state['day']}", {"_id": 1}):
+                continue
             row = s.get(COLLECTION, member)
             if not row and not ids:
                 continue
@@ -121,12 +159,11 @@ def scan(worker, job):
                 s.put(COLLECTION, row)
             queue(s, "suggestion_generate", member, state["day"])
         if len(rows) == 40:
-            cursor = rows[-1]["_id"]
-            state["job"] = "suggestion-scan:" + state["day"] + ":" + str(cursor)
-            enqueue(s, "ledger_outbox", state["job"], "suggestion_scan", {**p, "cursor": cursor})
+            _queue_page(s, state, {**p, "cursor": rows[-1]["_id"]})
         else:
             state.update(running=False, through=p["until"])
-        s.put("ledger_catalog", state)
+            state.pop("page", None)
+            s.put("ledger_catalog", state)
     worker.store.atomic(commit)
 
 
@@ -166,7 +203,7 @@ def request(ledger, member, uid, request_key, stop=False):
         dm.update(enabled=True, binding=request_key)
         row["dm"] = dm
         s.put(COLLECTION, row)
-        queue(s, "suggestion_generate", member, request_key)
+        queue(s, "suggestion_generate", member, request_key, priority=True)
     ledger.store.atomic(bind)
 
 
@@ -255,18 +292,42 @@ def generate(worker, job):
     if changed:
         def reserve(s):
             current = work_lock(s, job, "generation_lock")
+            next_at = None
+            if not job["payload"].get("priority"):
+                # Only changed background results consume a slot. The durable
+                # gate also covers concurrent workers and container restarts.
+                gate = s.get("ledger_catalog", "suggestion-generation") or {"_id": "suggestion-generation"}
+                stamp = now()
+                if gate.get("next_at", stamp) > stamp:
+                    live = s.get("ledger_outbox", job["_id"])
+                    live.update(kind="suggestion_render", status="pending", available_at=gate["next_at"],
+                                attempts=max(0, live["attempts"] - 1))
+                    live.pop("lease", None)
+                    current.pop("generation_lock")
+                    s.put("ledger_outbox", live)
+                    s.put(COLLECTION, current)
+                    return None, gate["next_at"]
+                next_at = stamp + GENERATION_INTERVAL
+                gate["next_at"] = next_at
+                s.put("ledger_catalog", gate)
             saved = current.get("pending_prompt", {})
             if saved.get("job") == job["_id"]:
-                return saved["selection"]
+                return saved["selection"], next_at
             audience = "member" if (ledger.participant(member) or {}).get("opted_in") else "nonparticipant"
             selection = worker.composer.reserve(s, "checkout_suggestion", audience, "checkout-suggestions:" + member, profile="checkout_suggestion")
             current["pending_prompt"] = {"job": job["_id"], "selection": selection}
             s.put(COLLECTION, current)
-            return selection
-        selection = store.atomic(reserve)
+            return selection, next_at
+        selection, next_at = store.atomic(reserve)
+        if next_at:
+            worker.next_suggestion_at = next_at
+        if selection is None:
+            return
         if chat and (ledger.preference_profile(member).get("observation_generation", 0) != version or not history.history_allowed(ledger, member)):
             raise SummaryBusy()
-        text, provenance = compose(worker.composer, selection, profile, options, chat, names)
+        with capture("checkout_suggestion") as metrics:
+            text, provenance = compose(worker.composer, selection, profile, options, chat, names)
+        provenance.update(metrics.fields(accepted=provenance["outcome"] == "generated"))
     if not candidates.profile(ledger.sources, member, now()):
         raise Denied("Membership changed.")
     def save(s):
@@ -289,7 +350,7 @@ def generate(worker, job):
         current.pop("generation_lock", None)
         dm = current.get("dm", {})
         if dm.get("enabled") and dm.get("content_hash") != current["content_hash"]:
-            queue(s, "suggestion_delivery", member, job["_id"], binding=dm["binding"])
+            queue(s, "suggestion_delivery", member, job["_id"], binding=dm["binding"], priority=True)
         s.put(COLLECTION, current)
         if backfill:
             # The lease may expire after this commit and before Worker.finish marks the job done.
@@ -414,11 +475,12 @@ def process(worker, job):
     if not enabled() or paused(worker.store):
         raise SummaryBusy()
     handlers = {"suggestion_scan": scan, "suggestion_history": history.index_page, "suggestion_recheck": recheck,
-                "suggestion_generate": generate, "suggestion_delivery": deliver}
+                "suggestion_generate": generate, "suggestion_render": generate, "suggestion_delivery": deliver}
     try:
         return handlers[job["kind"]](worker, job)
     except Exception:
-        slot = {"suggestion_generate": "generation_lock", "suggestion_delivery": "delivery_lock"}.get(job["kind"])
+        slot = {"suggestion_generate": "generation_lock", "suggestion_render": "generation_lock",
+                "suggestion_delivery": "delivery_lock"}.get(job["kind"])
         if slot:
             def release(s):
                 row = s.get(COLLECTION, job["payload"]["member_id"])

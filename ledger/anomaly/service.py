@@ -77,7 +77,8 @@ class Service:
         key = os.environ.get("ANOMALY_LLM_API_KEY") or os.environ.get("LEDGER_LLM_API_KEY", "")
         if key or os.environ.get("ANOMALY_LLM_BASE_URL"):
             api = ChatAPI(os.environ.get("ANOMALY_LLM_BASE_URL") or os.environ.get("LEDGER_LLM_BASE_URL", "http://ledger-ai:8000/v1"),
-                          os.environ.get("ANOMALY_LLM_MODEL") or os.environ.get("LEDGER_LLM_MODEL", DEFAULT_MODEL), key, deadline=30)
+                          os.environ.get("ANOMALY_LLM_MODEL") or os.environ.get("LEDGER_LLM_MODEL", DEFAULT_MODEL), key, deadline=30,
+                          engine="anomaly" if os.environ.get("ANOMALY_LLM_BASE_URL") else "ledger-ai")
         metabase = None
         if os.environ.get("ANOMALY_METABASE_URL") and os.environ.get("ANOMALY_METABASE_CHAT_API_KEY"):
             metabase = MetabaseClient(os.environ["ANOMALY_METABASE_URL"], os.environ["ANOMALY_METABASE_CHAT_API_KEY"],
