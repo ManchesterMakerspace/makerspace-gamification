@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -17,6 +18,41 @@ from ledger.benchmark.cases import MIX, build, digest, prepare, query_call
 from ledger.benchmark.evaluate import similarity, validate
 from ledger.benchmark.report import compare, save
 from ledger.messages import ChatAPI, ChatTransportError
+
+
+@pytest.mark.parametrize(("diagnostic", "guidance"), [
+    ("ModuleNotFoundError: No module named 'ledger.benchmark'", "Rebuild and recreate"),
+    ("/usr/local/bin/python: No module named ledger.benchmark.control", "Rebuild and recreate"),
+    ("RuntimeError: The shared Ledger log directory must be readable and writable", "UID 10001"),
+    ("PermissionError: [Errno 13] Permission denied", "LEDGER_LLM_LOG_DIR"),
+    ("OSError: [Errno 30] Read-only file system", "read-only"),
+    ("OSError: [Errno 28] No space left on device", "free space"),
+    ("Unrecognized failure", "Check the container"),
+])
+def test_capture_diagnoses_failed_container_without_exposing_output(monkeypatch, diagnostic, guidance):
+    container = "abc123" * 10 + "abcd"
+
+    def fail(cmd, **kwargs):
+        assert cmd == ["docker", "exec", container, "python", "-m", "ledger.benchmark.control", "capture", "86400"]
+        return subprocess.CompletedProcess(cmd, 1, stdout="private sample", stderr="sensitive value\n" + diagnostic)
+
+    monkeypatch.setattr(docker.subprocess, "run", fail)
+    with pytest.raises(docker.ControlError) as error:
+        docker.control(container, "capture", "86400")
+    message = str(error.value)
+    assert "capture" in message and "exit 1" in message and guidance in message
+    assert f"docker exec {container} python -m ledger.benchmark.control check" in message
+    assert "sensitive value" not in message and "private sample" not in message
+
+
+def test_docker_diagnostics_remain_private_for_other_exec_commands(monkeypatch):
+    def fail(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, stdout="private", stderr="PermissionError: private")
+
+    monkeypatch.setattr(docker.subprocess, "run", fail)
+    with pytest.raises(RuntimeError) as error:
+        docker.docker("exec", "ai", "python3", "-c", "probe")
+    assert str(error.value) == "Docker exec failed (exit 1)"
 
 
 @pytest.fixture(scope="module")

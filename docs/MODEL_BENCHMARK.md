@@ -125,6 +125,39 @@ separate warm-up, runs sequentially and optionally handles the concurrent pass
 before unloading. Repeated inputs may benefit from prefix caching on the second
 pass. Compare the same pass between models.
 
+### Troubleshoot capture failures
+
+If capture reports `Docker exec failed (exit 1)`, run this read-only check
+from the deployment checkout. It reports the error directly from the running
+container and leaves any existing samples intact.
+
+```bash
+docker compose exec -T ledger-web python -m ledger.benchmark.control check
+```
+
+- **No module named ledger.benchmark** means the running image lacks the
+  benchmark code. Pulling the checkout or restarting an existing container
+  leaves its installed Python package unchanged. Rebuild and recreate the
+  [Ledger application services](DEPLOYMENT.md#llm-performance-logs), including
+  any enabled avatar worker. These steps leave the model server running.
+- **Directory access or permission error** means the container cannot use
+  the shared directory or its capture files. Check the actual mount and
+  container identity with the commands below. Follow the
+  [log directory setup](DEPLOYMENT.md#llm-performance-logs) for that dedicated
+  host directory. The supplied app runs as UID 10001. If the mount source
+  changed in `.env`, recreate all affected services.
+
+```bash
+docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/log/makerspace-ledger"}}{{.Source}} (writable={{.RW}}){{end}}{{end}}' "$(docker compose ps -q ledger-web)"
+docker compose exec -T ledger-web id
+docker compose exec -T ledger-web ls -lad /var/log/makerspace-ledger
+```
+
+When the check returns `{"version": 1, "held": false}`, retry capture.
+If it still fails, check available space and inodes and the permissions on
+any existing `.benchmark-capture` or `.benchmark-samples.jsonl` files. Repeating
+`capture` replaces the previous sample file.
+
 ### Cached weights and future models
 
 **Unloading removes the temporary server and releases GPU memory. Both sets
