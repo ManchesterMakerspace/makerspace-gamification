@@ -45,7 +45,28 @@ WelcomePi reads only the current paragraph and expiration by member ID. The loca
 3. If the workspace overrides the packaged Prompt Matrix, update its source to the [current packaged policy](PROMPT_MATRIX.md) and use the normal admin reload. Confirm the bot can read history of the intended joined channels. The [Slack method documentation](https://docs.slack.dev/reference/methods/conversations.replies/) lists thread-history access and rate limits. No DM or workspace-wide search is used to gather interests.
 4. Run `ledger suggestions-dry-run --member MEMBER_ID` to inspect eligibility, whether the paragraph would change, selected opportunity IDs/titles, expiration and aggregate filter counts. It reads the configured sources without generating, writing or messaging. Do not put member-specific diagnostic output in public logs. Deploy WelcomePi after the read grant. Existing personal screens remain available if there is no readable current suggestion.
 
-Check progress in the Ledger database with these read-only queries. A completed scan advances `through` and clears `running`. The worker can still have background generations waiting for `next_at`.
+## Monitor scan progress and the regeneration backlog
+
+The [read-only progress report](../scripts/suggestion-progress.mongosh.js) needs `find` access to `ledger_catalog`, `ledger_outbox` and `ledger_checkout_suggestions` in the Ledger database. Run it from the repository root with `mongosh`. This command assumes your shell has `LEDGER_URI` set and the URI selects the Ledger database. The script does not load `.env`.
+
+```sh
+mongosh "$LEDGER_URI" --quiet --file scripts/suggestion-progress.mongosh.js
+```
+
+In an existing `mongosh` session, check `db.getName()` first. If the deployment sets `LEDGER_DATABASE`, use `use <database>` to select that database before loading the script. The path is relative to the directory where you started `mongosh`.
+
+```javascript
+load("scripts/suggestion-progress.mongosh.js")
+```
+
+Repeat the command after a minute to compare snapshots. Timestamps are UTC. The scan date follows the Eastern schedule.
+
+- Look for an increase in **Completed pages** or a change in **Current cursor**. Each page covers up to 40 members. Only the final page advances **Completed through** and clears **Running**. Background work may still be queued.
+- **Queued regeneration** counts pending deferred renders and forced backfills across all runs. **From current scan** counts just that day's discovery jobs in this queue. Multiple jobs can refer to the same member. **Awaiting evaluation** may include unchanged suggestions.
+- **Time to last slot** estimates when the last queued generation can start, using the shared five-minute interval and existing retry delays. It excludes inference time, new work and future retries. A paused Ledger or missing throttle record prevents an estimate. Older workers can show zero deferred renders even when work remains.
+- **Generated last 24h** counts documents whose latest generation falls in that window. **Last checked** can advance without **Last generated** when suggestions remain current.
+
+You can also inspect the underlying records directly in the same database.
 
 ```javascript
 db.ledger_catalog.findOne({ _id: "suggestion-scan" }, { day: 1, through: 1, running: 1, job: 1 })
