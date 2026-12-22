@@ -43,6 +43,7 @@ htmlcov/
 .coverage
 .coverage.*
 .cache
+ledger-benchmarks/
 nosetests.xml
 coverage.xml
 *.cover

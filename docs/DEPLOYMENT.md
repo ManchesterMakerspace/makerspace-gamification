@@ -40,6 +40,11 @@ If another application uses host port 3000, set `LEDGER_WEB_PORT=3001` in `.env`
 
 ## LLM performance logs
 
+For a controlled comparison against another model, use the
+[model benchmark runbook](MODEL_BENCHMARK.md). It uses this same shared mount
+for temporary coordination and opt-in sampling. Benchmark model weights stay
+in the Compose Hugging Face volume after each run.
+
 Set `LEDGER_LLM_LOG_DIR` in the Compose project's `.env` to an absolute directory on the Docker host. An empty or omitted value uses `/var/log/makerspace-ledger/`. Before deployment, create a dedicated directory on a local filesystem. For example, with `LEDGER_LLM_LOG_DIR=/srv/ledger/logs` and the supplied images, grant the container user write access.
 
 ```sh

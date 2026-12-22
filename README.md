@@ -1,5 +1,9 @@
 # The Ledger
 
+Use the [Ledger model benchmark](docs/MODEL_BENCHMARK.md) to compare two vLLM
+backends on the same host and review identical requests, answers and resource use.
+Run `bash scripts/ledger-benchmark.sh simulate` for a local report with simulated replies.
+
 [Weekly tool photography](docs/TOOL_PHOTOS.md) invites participants of
 every rank to contribute photos to the tool catalog. Deploy the portal
 import endpoint and configure the bot before enabling the schedule.

@@ -4,6 +4,7 @@
 __pycache__
 .pytest_cache
 .cache/
+ledger-benchmarks/
 .pytest*
 pytest-temp*
 .test-basetemp*

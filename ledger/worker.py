@@ -1925,6 +1925,12 @@ class Worker:
             is_dm = channel.startswith("D")
             if not is_dm and self.slack.conversations_info(channel=channel)["channel"].get("is_member") is not True:
                 raise Denied("The Ledger is no longer in this channel.")
+            from .benchmark.control import after_hold
+            if result["period"] == "right_now" and after_hold(job):
+                from .community_counts import safe_count
+                result = safe_count(self.ledger.sources, "space", "right_now")
+                if result is None:
+                    raise RuntimeError("Could not refresh the queued estimate")
             facts = {"count": f"{result['count']:,}", "timeframe": timeframe(result["period"]),
                      "estimate_note": ("This is a recent-use estimate, not a live occupancy count."
                                        if result["period"] == "right_now" else "")}

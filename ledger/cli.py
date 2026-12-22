@@ -24,6 +24,7 @@ from .storage import connect, connect_database, enqueue, now
 from .slack_client import SlackCallDebugClient
 from .worker import Worker, ingest_mqtt
 from .anomaly.slack import ANOMALY_KINDS
+from .benchmark.control import step as admitted_step
 from . import invitation_notices, scheduled_invitations, suggestions
 
 
@@ -195,7 +196,7 @@ def run_suggestions(worker, stop):
             # during cooldown instead of repeatedly rediscovering each member.
             if getattr(worker, "next_suggestion_at", None) and worker.next_suggestion_at > now():
                 filters["exclude"] = ["suggestion_render"]
-            worked = worker.step("ledger_outbox", **filters)
+            worked = admitted_step(worker, "ledger_outbox", **filters)
             retry = 60
             if not worked:
                 stop.wait(idle)
@@ -401,8 +402,12 @@ def main():
                     if queue == "homes" and home_should_yield(ledger.store):
                         stop.wait(0.25)
                         continue
-                    worked = worker.step("ledger_inbox", exclude=["engagement"]) if queue == "inbox" else worker.step("ledger_inbox", kinds=["engagement"]) if queue == "engagement" else worker.step(
-                        "ledger_outbox", **outbox_filters(queue))
+                    if queue == "inbox":
+                        worked = admitted_step(worker, "ledger_inbox", exclude=["engagement"])
+                    elif queue == "engagement":
+                        worked = admitted_step(worker, "ledger_inbox", kinds=["engagement"])
+                    else:
+                        worked = admitted_step(worker, "ledger_outbox", **outbox_filters(queue))
                     if not worked:
                         if queue == "avatars" and hasattr(worker, "avatar_pipeline"):
                             worker.avatar_pipeline.idle()
