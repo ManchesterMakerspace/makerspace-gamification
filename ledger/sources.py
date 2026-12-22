@@ -43,7 +43,7 @@ SUGGESTION_FIELDS = {
     "checkout_approver_requests": "tool_id",
     "tool_groups": "included_tool_ids",
     "volunteer_credits": "task_id status reversed reversal_of_id",
-    "volunteer_tasks": "title shop_id prerequisite_tool_ids status parent_task_id claimed_at day_of_week next_available ticket_id",
+    "volunteer_tasks": "title shop_id prerequisite_tool_ids status parent_task_id claimed_by_id claimed_at day_of_week next_available ticket_id",
     "fix_tickets": "status reporter_id",
     "volunteer_events": "title shop_id prerequisite_tool_ids event_date",
     "eventbrite_attendees": "organization_id event_id status",

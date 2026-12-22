@@ -25,6 +25,8 @@ COLLECTION = "ledger_checkout_suggestions"
 KINDS = ["suggestion_scan", "suggestion_generate", "suggestion_render", "suggestion_delivery",
          "suggestion_history", "suggestion_recheck"]
 GENERATION_INTERVAL = timedelta(minutes=5)
+TASK_CACHE_AGE = timedelta(minutes=5)
+TASK_CACHE_LIMIT = 512
 LOG = logging.getLogger(__name__)
 
 
@@ -87,12 +89,14 @@ def _recover_scan(s, state, clock):
             return
         page = state.get("page") or job.get("payload")
         if page and page.get("since") and page.get("until"):
+            state.pop("unavailable_tasks", None)
             job.update(status="pending", attempts=0, payload=page, available_at=clock, last_error=None)
             job.pop("lease", None)
             s.put("ledger_outbox", job)
             state["page"] = page
             s.put("ledger_catalog", state)
             return "requeued"
+    state.pop("unavailable_tasks", None)
     page = state.get("page")
     if not page:
         # Legacy scans stored the upper bound only in the outbox. Replay from
@@ -133,6 +137,61 @@ def schedule(ledger, clock):
         LOG.warning("Suggestion scan page %s, keeping last completed cutoff", recovered)
 
 
+def task_id(options):
+    return next((str(o["id"]) for o in options if o.get("kind") == "task" and o.get("id")), None)
+
+
+def dependency(row):
+    return row.get("volunteer_task_id") or task_id(row.get("recommendations") or [])
+
+
+def check_task_page(worker, job, members, clock):
+    """Read the sources outside the transaction. Only commit results under the page lease."""
+    today = clock.astimezone(candidates.EASTERN).date()
+    state = worker.store.get("ledger_catalog", "suggestion-scan") or {}
+    cache = {}
+    if state.get("job") == job["_id"] and job.get("attempts", 1) == 1 and not job.get("last_error"):
+        for item in state.get("unavailable_tasks", []):
+            stamp = item["checked_at"]
+            if stamp.astimezone(candidates.EASTERN).date() == today and clock - TASK_CACHE_AGE < stamp <= clock:
+                cache[item["id"]] = stamp
+
+    rows = worker.store.select(COLLECTION, {"_id": {"$in": list(map(str, members))}, "paragraph": {"$ne": None}},
+                               projection={"_id": 1, "revision": 1, "volunteer_task_id": 1,
+                                           "recommendations": 1, "expiration": 1})
+    references = {r["_id"]: key for r in rows if (key := dependency(r)) and (r.get("expiration") or clock) > clock}
+    options, closed = candidates.check_tasks(worker.ledger.sources, references, today, cache)
+    cache.update(dict.fromkeys(sorted(closed), clock))
+    entries = [{"id": key, "checked_at": stamp} for key, stamp in list(cache.items())[-TASK_CACHE_LIMIT:]]
+    checks = {}
+    for row in rows:
+        member, key = row["_id"], dependency(row)
+        if not key:
+            continue
+        # Expired paragraphs still get the field, but need no source check.
+        deadline = None
+        if member in references:
+            option = options.get(member)
+            if not option:
+                deadline = clock
+            elif option.get("closes_on"):
+                deadline = candidates.local_midnight(option["closes_on"])
+        checks[member] = (row.get("revision"), key, deadline)
+    return checks, entries
+
+
+def apply_task_check(row, check, clock):
+    """Return whether this paragraph was newly invalidated. Never extend an existing deadline."""
+    revision, key, deadline = check
+    if not row.get("paragraph") or row.get("revision") != revision or dependency(row) != key:
+        return False
+    row["volunteer_task_id"] = key
+    if deadline and row.get("expiration") and deadline < row["expiration"]:
+        row["expiration"] = deadline
+        return deadline <= clock
+    return False
+
+
 def scan(worker, job):
     src, p = worker.ledger.sources, job["payload"]
     rows = src.suggestion_page("members", candidates.active_query(p["until"]), p.get("cursor"), limit=40)
@@ -141,6 +200,9 @@ def scan(worker, job):
              "revoked_at": None, "superseded_by_id": None}
     for row in candidates.pages(src, "tool_checkouts", query):
         members[row["member_id"]].extend(candidates.triggers([row], p["since"], p["until"]))
+    clock = now()
+    checks, cache = check_task_page(worker, job, members, clock)
+
     def commit(s):
         state = s.get("ledger_catalog", "suggestion-scan")
         if not state or state.get("job") != job["_id"] or not state.get("running"):
@@ -150,17 +212,27 @@ def scan(worker, job):
             return
         for source_id, ids in members.items():
             member = str(source_id)
-            if state.get("replay") and s.get("ledger_outbox", f"suggestion_generate:{member}:{state['day']}", {"_id": 1}):
-                continue
             row = s.get(COLLECTION, member)
             if not row and not ids:
                 continue
             row = row or {"_id": member}
-            if ids:
+            before = row.get("volunteer_task_id"), row.get("expiration")
+            invalidated = member in checks and apply_task_check(row, checks[member], clock)
+            daily = f"suggestion_generate:{member}:{state['day']}"
+            seen = (state.get("replay") or invalidated) and s.get("ledger_outbox", daily, {"_id": 1})
+            if ids and not seen:
                 row["pending_ids"] = sorted(set(row.get("pending_ids", [])) | set(ids))
+            if (ids and not seen) or before != (row.get("volunteer_task_id"), row.get("expiration")):
                 s.put(COLLECTION, row)
-            queue(s, "suggestion_generate", member, state["day"])
+            if not seen:
+                queue(s, "suggestion_generate", member, state["day"])
+            elif invalidated:
+                # A completed daily check must not swallow a later invalidation on replay.
+                queue(s, "suggestion_generate", member, f"task:{state['day']}:{row.get('revision', 0)}")
+        state.pop("unavailable_tasks", None)
         if len(rows) == 40:
+            if cache:
+                state["unavailable_tasks"] = cache
             _queue_page(s, state, {**p, "cursor": rows[-1]["_id"]})
         else:
             state.update(running=False, through=p["until"])
@@ -253,8 +325,14 @@ def inspect_member(worker, member, row, clock, *, backfill=False):
     return member_context(profile), anchors, topics, options, stats, chat
 
 
+def recommendation_inputs(options):
+    # A task cutoff affects expiration only. It is not part of the wording or the saved option identity.
+    return [{k: v for k, v in option.items() if k != "closes_on"} for option in options]
+
+
 def refresh_state(row, inspected, clock, *, force=False):
     profile, anchors, topics, options, stats, chat = inspected
+    options = recommendation_inputs(options)
     signature = digest(json.dumps([profile, anchors, options, bool(chat), stats["low_experience"], topics], sort_keys=True))
     if force or not row.get("paragraph") or row["expiration"] <= clock:
         return signature, True
@@ -354,11 +432,21 @@ def generate(worker, job):
         with capture("checkout_suggestion") as metrics:
             text, provenance = compose(worker.composer, selection, profile, options, topics)
         provenance.update(metrics.fields(accepted=provenance["outcome"] == "generated"))
+        # A claim can arrive while the model is composing. Retry with fresh candidates
+        # instead of publishing a stale action or consulting the nightly scan cache.
+        key = task_id(options)
+        if key:
+            today = now().astimezone(candidates.EASTERN).date()
+            verified, _ = candidates.check_tasks(ledger.sources, {member: key}, today)
+            task = verified.get(member)
+            if not task or task not in options:
+                raise SummaryBusy()
     if not candidates.profile(ledger.sources, member, now()):
         raise Denied("Membership changed.")
     def save(s):
         current = work_lock(s, job, "generation_lock")
-        if current.get("revision", 0) != row.get("revision", 0):
+        if (current.get("revision", 0) != row.get("revision", 0)
+                or current.get("expiration") != row.get("expiration")):
             raise SummaryBusy()
         d = Ledger(s, ledger.sources)
         if paused(s) or d.preference_profile(member).get("observation_generation", 0) != version:
@@ -368,8 +456,13 @@ def generate(worker, job):
         current["expiration"] = paragraph_expiration(current, options, clock, changed)
         if changed:
             current.update(paragraph=text, generated_at=clock,
-                           generation=provenance, recommendations=options, content_hash=digest(text),
+                           generation=provenance, recommendations=recommendation_inputs(options), content_hash=digest(text),
                            revision=current.get("revision", 0) + 1, used_slack=bool(chat))
+        key = task_id(current.get("recommendations", []))
+        if key:
+            current["volunteer_task_id"] = key
+        else:
+            current.pop("volunteer_task_id", None)
         current.update(checkout_ids=anchors, fingerprint=signature, fingerprint_version=2)
         current["pending_ids"] = sorted(set(current.get("pending_ids", [])) - set(row.get("pending_ids", [])))
         current["checked_at"] = clock
@@ -396,6 +489,7 @@ def invalidate_chat(ledger, member):
     row = ledger.store.get(COLLECTION, member)
     if row and row.get("used_slack"):
         row.update(expiration=now(), paragraph=None, used_slack=False)
+        row.pop("volunteer_task_id", None)
         ledger.store.put(COLLECTION, row)
         queue(ledger.store, "suggestion_generate", member, "privacy:" + str(ledger.preference_profile(member).get("revision")))
 

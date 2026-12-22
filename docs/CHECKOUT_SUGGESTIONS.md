@@ -32,7 +32,17 @@ The beginner pool applies when a member holds current checkouts for **zero, one 
 
 When current checkouts satisfy **all** prerequisites of a tool and a claimable volunteer task, the paragraph offers one of each in varying order. In this first pass each candidate must require at least one checkout. If just one category matches, the worker offers that one. When neither matches, including for someone with zero checkouts, it looks for a tool and task with no prerequisites. If that pair is incomplete, eligible classes and scheduled events can supplement the available option.
 
-Tasks are available parent tasks in active shops or without an assigned shop. The worker checks recurring cooldowns, Manchester weekdays, existing reusable claims and active repair tickets. It excludes the ticket reporter from a repair bounty. A task invitation expires by the next local midnight. The portal checks availability again at claim time.
+Tasks are available parent tasks in active shops or without an assigned shop. The worker checks recurring cooldowns, Manchester weekdays, existing reusable claims and active repair tickets. It excludes the ticket reporter from a repair bounty. The portal checks availability again at claim time.
+
+### Volunteer task dependencies
+
+When a paragraph recommends a specific task, its current `ledger_checkout_suggestions` document stores the parent task's string ID in `volunteer_task_id`. The next nightly scan copies missing IDs from `recommendations[]` entries with `kind: "task"` and checks them in the same pass. Copying the ID preserves the saved expiration and costs no generation slot. Scheduled volunteer events use `kind: "volunteer"` and have no task dependency. A replacement without a task removes the field.
+
+New task recommendations use the normal **seven days** unless an earlier deadline applies. A weekday restriction shortens the deadline to the first local midnight when the task closes. A Sunday-and-Monday task can stay up through Monday. Each required tool must retain a valid checkout. When the last overlapping grant for a required tool runs out, the paragraph expires at midnight after its final valid date in Manchester. Existing class and event deadlines still apply.
+
+During the nightly scan the worker checks whether each member can still claim the task. If the task is unavailable, the worker immediately expires the **entire paragraph**, including any tool recommendation, and queues a replacement in the same transaction. New kiosk reads skip the expired paragraph while the replacement waits for a generation slot. A screen that already loaded the text and a previously delivered Slack message may still show it. The worker rechecks the selected task against live data before saving new wording.
+
+The worker batches distinct task IDs on each 40-member page. For example, if 25 members were offered a single-use task that someone has claimed, one lookup can invalidate all 25 suggestions. The active `ledger_catalog` record for `suggestion-scan` keeps up to 512 confirmed unavailable task IDs and check times in `unavailable_tasks` across pages and workers. Entries last up to five minutes within the same Eastern date. The worker discards them on retry, recovery or completion. A task that reopens during that interval may still trigger a refresh. A member's missing prerequisite, prior reusable claim or reporter status affects only that member. A failed database read leaves the page pending for retry without recording a task as unavailable.
 
 ### General recommendations and shared eligibility checks
 
