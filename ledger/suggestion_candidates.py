@@ -1,5 +1,6 @@
 """Read-only candidate selection for checkout suggestions. All dates use the shop's local calendar."""
-from collections import Counter
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 import json
 import logging
@@ -286,27 +287,63 @@ def task_title(value):
     return name
 
 
-def eligible_tasks(src, member, shops, held, today, words):
-    """Mirror Rails claimable parents, weekday/cooldown, reusable and ticket checks."""
-    claimed = {sid(r.get("parent_task_id")) for r in pages(src, "volunteer_tasks", {
-        "claimed_by_id": object_id(member), "parent_task_id": {"$ne": None},
-        "status": {"$in": ["claimed", "pending", "completed"]}})}
+def current_grants(rows, today):
+    """The last valid calendar date for each held tool, including overlapping grants."""
+    grants = {}
+    for row in rows:
+        if row.get("tool_id") and valid(row, today):
+            key = sid(row["tool_id"])
+            end = local_day(row.get("expires_on")) or date.max
+            grants[key] = max(grants.get(key, date.min), end)
+    return grants
+
+
+@dataclass(frozen=True)
+class Task:
+    key: str
+    name: str
+    needs: frozenset[str]
+    reusable: bool
+    closes_on: date | None
+    reporter: str | None
+
+    def option(self, member, grants, claimed):
+        if self.reporter == member or (self.reusable and self.key in claimed) or not self.needs.issubset(grants):
+            return None
+        result = {"kind": "task", "id": self.key, "name": self.name}
+        end = min((grants[key] for key in self.needs), default=date.max)
+        close = self.closes_on or date.max
+        if end < date.max:
+            close = min(close, end + timedelta(days=1))
+        if close < date.max:
+            result["closes_on"] = close.isoformat()
+        return result
+
+
+def open_tasks(src, today, *, shops=None, ids=None):
+    """Check only task-wide restrictions. A member's claim or grants cannot close a task for others."""
     weekday = today.isoweekday() % 7
     weekdays = {None, weekday}
     if weekday in (0, 1):
         weekdays.add(7)
     query = {"parent_task_id": None, "status": {"$in": ["available", "reusable", "repeatable", "recurring"]}}
+    if ids is not None:
+        query["_id"] = {"$in": [object_id(key) for key in ids]}
     candidates = []
     tickets = set()
     for row in pages(src, "volunteer_tasks", query):
         name, shop, key = task_title(row.get("title")), sid(row.get("shop_id")), sid(row["_id"])
-        needs = set(map(str, row.get("prerequisite_tool_ids") or []))
-        if not name or (shop and shop not in shops) or not needs <= held:
+        if not name:
             continue
-        if row["status"] == "reusable" and key in claimed:
+        if shop and shops is None:
+            shops = {sid(r["_id"]) for r in pages(src, "shops", {}) if not r.get("disabled") and not r.get("out_of_service")}
+        if shop and shop not in shops:
             continue
-        if row["status"] != "available" and row.get("day_of_week") not in weekdays:
+        day = row.get("day_of_week") if row["status"] != "available" else None
+        if day not in weekdays:
             continue
+        # The portal's day 7 includes both Sunday and Monday.
+        close = None if day is None else today + timedelta(days=2 if day == 7 and weekday == 0 else 1)
         if row["status"] == "recurring" and row.get("next_available") is not None:
             available = local_day(row["next_available"])
             if not available or available > today:
@@ -314,15 +351,58 @@ def eligible_tasks(src, member, shops, held, today, words):
         ticket = object_id(row.get("ticket_id"))
         if ticket is not None:
             tickets.add(ticket)
-        rank = (-bool(needs), -len(terms(name) & words), name.casefold(), key)
-        candidates.append((rank, {"kind": "task", "id": key, "name": name}, ticket))
+        needs = frozenset(map(str, row.get("prerequisite_tool_ids") or []))
+        candidates.append((key, name, needs, row["status"] == "reusable", close, ticket))
     # Resolve repair bounties in pages, including both numeric and BSON ticket IDs.
-    eligible = {None}
+    reporters = {None: None}
     keys = list(tickets)
     for offset in range(0, len(keys), PAGE):
         query = {"_id": {"$in": keys[offset:offset + PAGE]}, "status": {"$in": ["open", "in_progress", "waiting_for_parts"]}}
-        eligible.update(r["_id"] for r in pages(src, "fix_tickets", query) if sid(r.get("reporter_id")) != member)
-    return sorted((rank, option) for rank, option, ticket in candidates if ticket in eligible)
+        reporters.update((r["_id"], sid(r.get("reporter_id"))) for r in pages(src, "fix_tickets", query))
+    return {key: Task(key, name, needs, reusable, close, reporters[ticket])
+            for key, name, needs, reusable, close, ticket in candidates if ticket in reporters}
+
+
+def task_claims(src, members, parents):
+    claims = defaultdict(set)
+    if parents:
+        query = {"claimed_by_id": {"$in": [object_id(m) for m in members]},
+                 "parent_task_id": {"$in": [object_id(key) for key in parents]},
+                 "status": {"$in": ["claimed", "pending", "completed"]}}
+        for row in pages(src, "volunteer_tasks", query):
+            claims[sid(row["claimed_by_id"])].add(sid(row["parent_task_id"]))
+    return claims
+
+
+def eligible_tasks(src, member, shops, held, today, words):
+    # Callers with just a set of held tools have no known checkout deadline.
+    grants = dict.fromkeys(held, date.max) if isinstance(held, (set, frozenset)) else held
+    tasks = open_tasks(src, today, shops=shops)
+    claimed = task_claims(src, [member], [t.key for t in tasks.values() if t.reusable])[member]
+    ranked = []
+    for task in tasks.values():
+        option = task.option(member, grants, claimed)
+        if option:
+            rank = (-bool(task.needs), -len(terms(task.name) & words), task.name.casefold(), task.key)
+            ranked.append((rank, option))
+    return sorted(ranked)
+
+
+def check_tasks(src, references, today, unavailable=()):
+    """Return eligible options by member and newly confirmed task-wide failures."""
+    keys = set(references.values()).difference(unavailable)
+    if not keys:
+        return {}, set()
+    tasks = open_tasks(src, today, ids=keys)
+    claims = task_claims(src, references, [t.key for t in tasks.values() if t.reusable])
+    owners = [object_id(m) for m, key in references.items() if key in tasks and tasks[key].needs]
+    rows = defaultdict(list)
+    if owners:
+        for row in pages(src, "tool_checkouts", {"member_id": {"$in": owners}, "revoked_at": None, "superseded_by_id": None}):
+            rows[sid(row["member_id"])].append(row)
+    options = {m: tasks[key].option(m, current_grants(rows[m], today), claims[m])
+               for m, key in references.items() if key in tasks}
+    return options, keys - tasks.keys()
 
 
 def choices(src, member, rows, anchor_ids, classes, at, interests=(), *, topics=None):
@@ -333,7 +413,8 @@ def choices(src, member, rows, anchor_ids, classes, at, interests=(), *, topics=
     catalog = {sid(r["_id"]): r for r in pages(src, "tools", {})}
     tools = {key: r for key, r in catalog.items() if not r.get("disabled") and not r.get("out_of_service")
              and sid(r.get("shop_id")) in shops and label(r.get("name"))}
-    held = {sid(r["tool_id"]) for r in rows if r.get("tool_id") and valid(r, today)}
+    grants = current_grants(rows, today)
+    held = set(grants)
     facilities = facilities_shop_id(shop_rows)
     introductory = not held or (facilities is not None and
                                 all(sid(catalog.get(key, {}).get("shop_id")) == facilities for key in held))
@@ -395,7 +476,7 @@ def choices(src, member, rows, anchor_ids, classes, at, interests=(), *, topics=
                        {"kind": "tool", "id": key, "name": label(tool["name"])}))
     stats["eligible_tools"] = len(ranked)
     if beginner:
-        tasks = eligible_tasks(src, member, shops, held, today, words)
+        tasks = eligible_tasks(src, member, shops, grants, today, words)
         best = sorted(ranked)[:1] + tasks[:1]
         matching = [opt for rank, opt in best if rank[0]]
         if matching:
@@ -429,17 +510,20 @@ def choices(src, member, rows, anchor_ids, classes, at, interests=(), *, topics=
     return priority + (opportunities + tool_options if introductory else tool_options + opportunities), stats
 
 
+def local_midnight(day):
+    return datetime.combine(date.fromisoformat(day), time.min, EASTERN).astimezone(UTC)
+
+
 def expiration(options, at):
     default = at + timedelta(days=7)
     deadlines = [default]
     for opt in options:
-        if opt["kind"] == "task":
-            tomorrow = at.astimezone(EASTERN).date() + timedelta(days=1)
-            deadlines.append(datetime.combine(tomorrow, time.min, EASTERN).astimezone(UTC))
+        if opt["kind"] == "task" and opt.get("closes_on"):
+            deadlines.append(local_midnight(opt["closes_on"]))
         elif opt["kind"] == "class" and "starts_at" in opt:
             start = datetime.fromisoformat(opt["starts_at"]).astimezone(UTC)
             if start < default:
                 deadlines.append(start - CLASS_EXPIRATION_LEAD)
         elif "date" in opt:
-            deadlines.append(datetime.combine(date.fromisoformat(opt["date"]), time.min, EASTERN).astimezone(UTC))
+            deadlines.append(local_midnight(opt["date"]))
     return min(deadlines)
