@@ -37,7 +37,7 @@ def fake_connection(raw, *, status=200, content_type='text/plain; charset=utf-8'
 
 def test_bundled_matrix_codifies_roles_and_seed_economy():
     matrix = bundled_matrix()
-    assert matrix['version'] == '58'
+    assert matrix['version'] == '59'
     assert "Tool photo:100 XP" in matrix["text"]
     root = ElementTree.fromstring(matrix['text'])
     kudos = root.find('kudos').text

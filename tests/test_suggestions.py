@@ -14,7 +14,7 @@ from ledger import suggestion_candidates as c, suggestion_history as h, suggesti
 from ledger.domain import Denied
 from ledger.prompt_library import library_template, validate_template, variables_for
 from ledger.storage import now
-from ledger.suggestion_text import compose, member_context, sentences
+from ledger.suggestion_text import compose, member_context
 from test_worker import worker
 
 MEMBER = str(oid(1))
@@ -64,7 +64,8 @@ def test_nightly_coalesces_real_grants_without_game_subscription_or_slack(env, m
     assert saved["paragraph"].startswith("Robin, ") and 30 < len(saved["paragraph"]) <= 500
     assert saved["expiration"] == saved["generated_at"] + timedelta(days=7)
     assert not store.select("ledger_outbox", {"kind": "suggestion_delivery"})
-    assert "14" not in saved["paragraph"] and '"continuous_membership_months": 14' in api.complete.call_args.args[0][1]["content"]
+    prompt = api.complete.call_args.args[0][1]["content"]
+    assert "14" not in saved["paragraph"] and "continuous_membership_months" not in prompt and "Robin" not in prompt
     slack.chat_postMessage.assert_not_called()
     assert not ledger.participant(MEMBER)
     # The next successful window starts at the previous watermark even after downtime.
@@ -159,7 +160,7 @@ def test_verified_task_and_sanitized_tool_interest_change_the_selection(env):
 
 def test_regular_class_inventory_refreshes_after_fifteen_minutes(env, monkeypatch, class_feed_clock):
     ledger, store, src, _, _, _ = env
-    src.data["tool_checkouts"] = [checkout(500, 311, now())]
+    src.data["tool_checkouts"] = [checkout(500+i, k, now()) for i, k in enumerate((311, 321, 331))]
     w = worker(env)
     name = "Electronics 102"
     listing = dict(eventbrite_id="a", name=name, starts_at=(now()+timedelta(days=3)).isoformat(),
@@ -223,7 +224,7 @@ def test_prompt_file_supports_25_and_model_cannot_copy_private_text(env):
     assert variables_for(private, "checkout_suggestion", "member")["join_date"] == "2022-05-13"
     assert not private.keys() & variables_for(private, "rank_up", "shared")["facts"].keys()
     pairs = template["variations"]
-    assert len(pairs) == 8
+    assert len(pairs) == 16
     for count in (25, 32, 33):
         t = deepcopy(template)
         t["variations"] = [dict(pairs[i % 8], id=f"option_{i}") for i in range(count)]
@@ -237,9 +238,8 @@ def test_prompt_file_supports_25_and_model_cannot_copy_private_text(env):
     assert len({x["template"]["variations"][0]["id"] for x in selections}) == 3
     opts = [dict(kind="tool", id="1", name="Lathe")]
     profile = member_context(dict(firstname="Jo", startDate="2022-05-13", continuous_paid_membership_months=7))
-    groups = sentences(opts)
-    api.complete.return_value = json.dumps([g[-1] for g in reversed(groups)])
-    text, origin = compose(composer, selections[0], profile, opts, ["woodturning project"])
+    api.complete.return_value = json.dumps(["For a woodworking project, you might [[1]].", "You could also [[2]]."])
+    text, origin = compose(composer, selections[0], profile, opts, ["woodworking"])
     assert origin["outcome"] == "generated" and text.startswith("Jo, ") and "Lathe" in text
     api.complete.return_value = '["The member shared a private woodturning project.", "Invented opportunity."]'
     text, origin = compose(composer, selections[0], profile, opts, ["woodturning project"])
@@ -373,6 +373,8 @@ def test_real_sources_and_transactional_owner_with_parallel_requests(env, monkey
         assert store.get(s.COLLECTION, unseeded) is None
         run = s.backfill(ledger, "all-members")
         assert run == {"run_id": "all-members", "queued": len(fixture.data["members"])}
+        assert s.backfill(ledger, "overlap")["queued"] == run["queued"]
+        assert store.count("ledger_outbox", {"payload.run_id": "overlap", "status": "merged"}) == run["queued"]
         first_slot = now() + timedelta(minutes=5)
         for i in range(run["queued"]):
             monkeypatch.setattr(s, "now", lambda: first_slot + timedelta(minutes=5 * i))
@@ -380,6 +382,8 @@ def test_real_sources_and_transactional_owner_with_parallel_requests(env, monkey
         assert s.backfill(ledger, "all-members") == run
         assert not store.claim("ledger_outbox", kinds=["suggestion_generate"])
         assert store.count("ledger_outbox", {"payload.run_id": "all-members", "status": "done"}) == run["queued"]
+        assert store.count("ledger_outbox", {"payload.run_id": "overlap", "status": "done",
+                                            "backfill_applied": True}) == run["queued"]
         forced = store.get(s.COLLECTION, MEMBER)
         assert forced["revision"] == 2 and forced["checkout_ids"] == [str(oid(i)) for i in (901, 902, 903)]
         first = store.get(s.COLLECTION, unseeded)

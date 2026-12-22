@@ -32,6 +32,14 @@ billing, access-code or internal-note text are excluded. The deployed narrator
 tokenizer fits the prompt. Successful composition removes raw chat and
 composition messages from the job, retaining the resulting visual prompt.
 
+Avatar requests also save up to ten screened titles in
+`context.completed_volunteer_tasks`. Each completed claim by the member
+counts once. Repeat claims group under the parent task. The most frequently
+completed task comes first. Tied repeat leaders are chosen at random. When
+every task was completed once, the latest `claimed_at` wins. The narrator
+uses that first task for a visual detail and keeps it when trimming context.
+Retries reuse the saved choice. With no eligible titles, the field is absent.
+
 Dominant shop means the most distinct currently non-revoked, available tool
 clearances, with latest checkout then shop ID as tie-breakers. These are checkout
 clearance records, not equipment-use frequency. Models grant no XP, safety

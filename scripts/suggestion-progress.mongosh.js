@@ -27,19 +27,32 @@
     kind: { $in: kinds },
     status: { $in: ["pending", "working"] }
   }, {
-    kind: 1, status: 1, available_at: 1,
+    kind: 1, status: 1, available_at: 1, covered_jobs: 1, force_backfill: 1, backfill_applied: 1,
     "payload.member_id": 1, "payload.backfill": 1, "payload.priority": 1
   }).sort({ available_at: 1 }).toArray();
 
-  // Priority requests bypass the throttle. A deferred render retains its original ID.
-  const pending = jobs.filter(j => j.status === "pending" && !j.payload.priority);
-  const queue = pending.filter(j => j.kind === "suggestion_render" || j.payload.backfill);
+  // Count legacy jobs and consolidated receipts identically, even during upgrade.
   const daily = new RegExp("^suggestion_generate:[^:]+:" + day + "$");
+  const members = new Map();
+  let triggers = 0;
+  for (const job of jobs) {
+    if (job.payload.priority || job.backfill_applied ||
+        (job.status === "working" && job.available_at > now)) continue;
+    const id = String(job.payload.member_id);
+    const entry = members.get(id) || { ready: +now, render: false, daily: false };
+    const ids = [job._id, ...(job.covered_jobs || [])];
+    triggers += ids.length;
+    entry.daily ||= !!day && ids.some(key => daily.test(key));
+    entry.render ||= job.kind === "suggestion_render" || job.payload.backfill || job.force_backfill;
+    entry.ready = Math.max(entry.ready, +(job.available_at || now));
+    members.set(id, entry);
+  }
+  const queue = [...members.values()].filter(m => m.render).sort((a, b) => a.ready - b.ready);
 
   // Schedule the first job at the next free slot, respecting later retry times.
   let last = Math.max(+now, +(gate?.next_at || now)) - interval;
   for (const job of queue) {
-    last = Math.max(last + interval, +(job.available_at || now));
+    last = Math.max(last + interval, job.ready);
   }
 
   const stats = db.ledger_checkout_suggestions.aggregate([
@@ -92,13 +105,14 @@
   show("Last error", page?.last_error ?? "None");
 
   print("\n---------- GENERATION BACKLOG ----------");
-  show("Awaiting evaluation", pending.length - queue.length);
+  show("Background requests", triggers);
+  show("Unique members queued", members.size);
+  show("Awaiting evaluation", members.size - queue.length);
   show("Queued regeneration", queue.length);
-  show("From current scan", queue.filter(j => daily.test(j._id)).length);
-  show("Unique members queued", new Set(queue.map(j => j.payload.member_id)).size);
-  show("Working jobs", jobs.filter(j => j.status === "working").length);
+  show("From current scan", queue.filter(m => m.daily).length);
+  show("Working jobs", jobs.filter(j => j.status === "working" && j.available_at > now).length);
   show("Priority requests", jobs.filter(j => j.status === "pending" && j.payload.priority).length);
-  show("Failed jobs", q.countDocuments({ kind: { $in: kinds }, status: "failed" }));
+  show("Failed jobs", q.countDocuments({ kind: { $in: kinds }, status: "failed", merged_into: { $exists: false } }));
 
   print("\n---------- CLEARANCE ESTIMATE ----------");
   show("Generation interval", interval / 60000 + " minutes");

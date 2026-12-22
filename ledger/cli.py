@@ -324,7 +324,7 @@ def main():
             return
         _, anchors, _, options, stats, chat = inspected
         _, changed = suggestions.refresh_state(owner, inspected, stamp)
-        end = suggestions.candidates.expiration(options, stamp) if changed else owner["expiration"]
+        end = suggestions.paragraph_expiration(owner, options, stamp, changed)
         print(json.dumps({"eligible": True, "would_refresh": changed, "checkout_count": len(anchors), "selected": options,
                           "slack_excerpt_count": len(chat), "expiration": end.isoformat(), **stats}))
     elif args.action == "init":
