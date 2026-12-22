@@ -1,6 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from datetime import timedelta
 import json
+from unittest.mock import patch
 
 import pytest
 
@@ -279,7 +281,9 @@ def test_specialized_resubmission_reviews_corrected_attempt_and_keeps_old_eviden
         l.publish_catalog(member(10), entry)
     q = published(joined, classification=classification, catalog=catalog, reward=42)
     if classification == 'develop_mentor':
-        guidance = l.submit(member(1), 'mentoring-session', 'Guided the corrected mentor', [member(2)])
+        # Guidance must strictly precede teaching, even on a coarse system clock.
+        with patch("ledger.domain.now", return_value=now() - timedelta(minutes=1)):
+            guidance = l.submit(member(1), 'mentoring-session', 'Guided the corrected mentor', [member(2)])
         l.acknowledge(member(2), guidance['_id'])
         l.review(member(10), guidance['_id'])
         teaching = l.submit(member(2), 'mentoring-session', 'The corrected mentor taught independently', [member(3)])
