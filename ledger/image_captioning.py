@@ -20,6 +20,10 @@ def describe_image(api, image_bytes, content_type="image/jpeg"):
             {"type": "image_url", "image_url": {"url": data_url}},
         ]},
     ], temperature=0.2, max_tokens=128, deadline=10)
+    return validate_caption(description)
+
+
+def validate_caption(description):
     if not isinstance(description, str):
         raise ValueError("Invalid image caption")
     description = " ".join(description.split())

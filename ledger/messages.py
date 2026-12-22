@@ -187,6 +187,10 @@ class ChatAPI:
         if response_format is not None:
             payload["response_format"] = response_format
         data = self._exchange(self.url.rstrip("/") + "/chat/completions", payload, deadline)
+        return self.parse_response(data, tools, content_limit, with_usage)
+
+    @staticmethod
+    def parse_response(data, tools=None, content_limit=2400, with_usage=False):
         choice = data["choices"][0]
         if tools is not None and choice.get("finish_reason") == "tool_calls":
             message = choice["message"]
@@ -203,6 +207,17 @@ class ChatAPI:
         return {"role": "assistant", "content": content.strip()} if tools is not None else content.strip()
 
     def _exchange(self, endpoint, payload, deadline=None):
+        from .benchmark.control import admission
+        with admission() as allowed:
+            if not allowed:
+                raise ChatTransportError("Model maintenance in progress")
+            data = self._send(endpoint, payload, deadline)
+        if endpoint.endswith("/chat/completions") and self.engine == "ledger-ai":
+            from .benchmark.sampler import observe
+            observe(llm_metrics.current_operation(), payload, min(self.deadline, deadline or self.deadline))
+        return data
+
+    def _send(self, endpoint, payload, deadline=None):
         deadline = min(self.deadline, deadline or self.deadline)
         url = urlparse(endpoint)
         if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password:
@@ -254,13 +269,16 @@ class ChatAPI:
             outcome = "success"
             return data
         except (OSError, TimeoutError, http.client.HTTPException) as exc:
-            raise ChatTransportError("Chat API transport unavailable") from exc
+            error = ChatTransportError("Chat API transport unavailable")
+            error.http_status = status if type(status) is int else None
+            raise error from exc
         finally:
             elapsed = time.perf_counter() - started
             if timer:
                 timer.cancel()
             conn.close()
-            llm_metrics.record(self.engine, self.model, operation, outcome, status, data, elapsed)
+            if self.engine != "benchmark":
+                llm_metrics.record(self.engine, self.model, operation, outcome, status, data, elapsed)
             usage = data.get("usage", {}) if isinstance(data, dict) else {}
             prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
             completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None

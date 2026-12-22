@@ -1,0 +1,29 @@
+{
+  "model": "Qwen/Qwen4-35B-A3B-FP8",
+  "revision": "main",
+  "image": "vllm/vllm-openai:qwen4",
+  "gb10_driver": 595,
+  "args": [
+    "--tensor-parallel-size",
+    "1",
+    "--gpu-memory-utilization",
+    "0.7",
+    "--max-model-len",
+    "16384",
+    "--max-num-seqs",
+    "4",
+    "--kv-cache-dtype",
+    "fp8",
+    "--attention-config.indexer_kv_dtype",
+    "fp8",
+    "--reasoning-parser",
+    "qwen4",
+    "--enable-auto-tool-choice",
+    "--tool-call-parser",
+    "qwen4",
+    "--generation-config",
+    "vllm",
+    "--default-chat-template-kwargs",
+    "{\"enable_thinking\":false}"
+  ]
+}

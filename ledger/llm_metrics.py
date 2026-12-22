@@ -40,6 +40,11 @@ def capture(operation):
         _current.reset(token)
 
 
+def current_operation():
+    scope = _current.get()
+    return scope.operation if scope else None
+
+
 def _count(value):
     return value if type(value) is int and 0 <= value < 2**63 else None
 
