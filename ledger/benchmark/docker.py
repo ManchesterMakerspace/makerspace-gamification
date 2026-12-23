@@ -54,10 +54,41 @@ else:
 """
 
 
+class ControlError(RuntimeError):
+    """Safe operator guidance for a failed benchmark command inside Ledger."""
+
+
+def control_error(container, operation, result):
+    # Old images cannot return structured errors. Match known diagnostics but
+    # never forward arbitrary output, which can include credentials or samples.
+    stderr = result.stderr
+    if "No module named" in stderr and "ledger.benchmark" in stderr:
+        detail = ("The running image is missing the Ledger benchmark module. "
+                  "Rebuild and recreate ledger-web and the Ledger workers from the updated checkout.")
+    elif "Read-only file system" in stderr:
+        detail = "The shared log mount is read-only. Check the Compose volume and recreate the affected services."
+    elif "The shared Ledger log directory" in stderr or "PermissionError:" in stderr:
+        detail = ("Check the host directory mounted at /var/log/makerspace-ledger (LEDGER_LLM_LOG_DIR). "
+                  "The container user (default UID 10001) needs read, write and directory search access.")
+    elif "No space left on device" in stderr:
+        detail = "Check free space and inodes on the filesystem containing LEDGER_LLM_LOG_DIR."
+    elif "Workers did not drain" in stderr:
+        detail = "Workers did not finish their active jobs before the drain timeout."
+    elif "different maintenance window" in stderr or ("FileExistsError:" in stderr and operation == "hold"):
+        detail = "Another maintenance window owns the hold. Check its recovery journal before proceeding."
+    else:
+        detail = "Check the container and its shared log mount."
+    target = "docker exec " + container if re.fullmatch(r"[0-9a-f]{12,64}", container) else "docker compose exec -T ledger-web"
+    return ControlError(f"Ledger benchmark {operation} failed (Docker exec exit {result.returncode}). "
+                        f"{detail}\nRead-only check: {target} python -m ledger.benchmark.control check")
+
+
 def docker(*args, timeout=90, extra=None):
     result = subprocess.run(["docker", *args], capture_output=True, text=True, check=False,
                             timeout=timeout, env={**os.environ, **(extra or {})})
     if result.returncode:
+        if args[0] == "exec" and args[2:5] == ("python", "-m", "ledger.benchmark.control"):
+            raise control_error(args[1], args[5], result)
         # Do not echo inspect output, environment, download URLs or server diagnostics.
         raise RuntimeError(f"Docker {args[0]} failed (exit {result.returncode})")
     return result.stdout.strip()

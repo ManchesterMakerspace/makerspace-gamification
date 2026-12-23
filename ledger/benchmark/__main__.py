@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .cases import digest, prepare
-from .docker import DockerHost, control, service_id
+from .docker import ControlError, DockerHost, control, service_id
 from .report import save
 from .runner import execute, mock_reply
 
@@ -144,4 +144,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupted)
     if hasattr(signal, "SIGHUP"):
         signal.signal(signal.SIGHUP, interrupted)
-    main()
+    try:
+        main()
+    except ControlError as exc:
+        sys.exit(str(exc))
