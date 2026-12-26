@@ -100,8 +100,7 @@ recovery journals and profiles from your own deployment.
 
 ```bash
 bash scripts/ledger-benchmark.sh check --dataset ledger-benchmarks/cases.json
-bash scripts/ledger-benchmark.sh run --dataset ledger-benchmarks/cases.json \
-  --output ledger-benchmarks/comparison-01
+bash scripts/ledger-benchmark.sh run --dataset ledger-benchmarks/cases.json
 ```
 
 `check` verifies the input, running app versions and shared mount, resolves
@@ -113,17 +112,60 @@ window proves that it actually works with this host and vLLM build.
 For an additional pass with four requests in flight, use a new output path.
 
 ```bash
-bash scripts/ledger-benchmark.sh run --dataset ledger-benchmarks/cases.json \
-  --concurrent 4 --output ledger-benchmarks/comparison-02
+bash scripts/ledger-benchmark.sh run --dataset ledger-benchmarks/cases.json --concurrent 4
 ```
 
-Omit `--output` for a UTC timestamped directory under `ledger-benchmarks/`.
-The harness refuses to overwrite existing runs. `--startup-timeout` defaults
-to 1200 seconds per model startup. The default measures 100 calls across both
-models. The optional pass brings that to 200. Each model starts fresh, gets a
-separate warm-up, runs sequentially and optionally handles the concurrent pass
-before unloading. Repeated inputs may benefit from prefix caching on the second
-pass. Compare the same pass between models.
+Each run creates a UTC timestamped directory under `ledger-benchmarks/` by
+default. To name a run, add `--output ledger-benchmarks/comparison-01` once.
+The harness creates that directory itself and refuses any existing path,
+even an empty directory, before it prepares the host or pauses workers.
+
+If you see `FileExistsError` or `Benchmark output already exists`, keep
+the existing directory. An earlier attempt may have saved a partial report
+even if preparation failed. Confirm the previous run has ended. If the
+directory contains `recovery.json`, follow [maintenance and recovery](#maintenance-and-recovery)
+before starting another run. Otherwise rerun the command without `--output`
+to reuse the same dataset in a fresh directory.
+
+`--startup-timeout` defaults to 1200 seconds per model startup. With all 50
+cases, the default measures 100 calls across both models. The optional pass
+brings that to 200. Each model starts fresh, gets a separate warm-up, runs
+sequentially and optionally handles the concurrent pass before unloading.
+Repeated inputs may benefit from prefix caching on the second pass. Compare
+the same pass between models.
+
+### Run without vision on a GB10
+
+The supplied [Qwen4 recipe](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B)
+requires an R595 or newer GB10 driver for the vision encoder. Check the
+installed driver with `nvidia-smi --query-gpu=name,driver_version --format=csv,noheader`.
+If the driver check failed, that attempt stopped before pausing workers
+or changing the production model. Keep the original dataset and any partial
+run directory. No repeat capture or preparation is needed.
+
+For a text-only comparison, pass `--text-only` to both commands. The second
+command runs only after the host check succeeds.
+
+```bash
+bash scripts/ledger-benchmark.sh check --text-only --dataset ledger-benchmarks/cases.json &&
+  bash scripts/ledger-benchmark.sh run --text-only --dataset ledger-benchmarks/cases.json
+```
+
+This mode validates the original file and excludes whole requests that
+contain images. With the standard 50 cases it preserves **44 identical
+requests per model** in their original order, including avatar prompt
+composition, and excludes six captions. At least 20 text requests must
+remain. Both temporary servers use vLLM's
+[`--language-model-only`](https://docs.vllm.ai/en/latest/cli/serve/) flag.
+The production server configuration stays unchanged. Both runtime images
+must support that flag and work with the host driver.
+
+The HTML report labels the comparison as text only. The run's `dataset.json`
+records the retained requests, their checksum, the original checksum and the
+excluded IDs. Replaying that saved subset automatically keeps both temporary
+servers in text-only mode. Use the original dataset for a full comparison.
+To check the filtered report offline, use
+`bash scripts/ledger-benchmark.sh simulate --text-only --dataset ledger-benchmarks/cases.json`.
 
 ### Troubleshoot capture failures
 
@@ -178,11 +220,11 @@ controls the bind address, port, API key and served model name. Match context
 limits, concurrency, thinking and cache settings where possible. Record any
 required differences when interpreting the results.
 
-For Qwen4 the supplied profile uses FP8 KV cache and Qwen4 parsers. The
-[vLLM recipe for GB10](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B) specifies an
-R595 or newer driver for vision. Confirm ARM64 image availability, driver
-support and available shared memory on the target. The `gb10_driver` profile
-field specifies the minimum driver major version when relevant.
+For Qwen4 the supplied profile uses FP8 KV cache and Qwen4 parsers. Confirm
+ARM64 image availability, driver support and available shared memory on the
+target. In custom profiles `gb10_driver` specifies the minimum driver major
+version for every GB10 run. Use `gb10_vision_driver` for a requirement
+specific to the vision encoder. Only the latter is skipped with `--text-only`.
 
 ## Read the comparison
 
@@ -221,6 +263,8 @@ operator files. The default directory is excluded from Git and Docker builds.
 
 ## Maintenance and recovery
 
+Preflight checks the shared mount and maintenance status on every running
+Ledger worker, including `ledger-knowledge` when enabled.
 The harness creates `recovery.json` before changing services. A hold on the
 shared mount blocks new AI claims and allows admitted work to finish for up
 to five minutes. Slack intake, opt-outs, accounting and removal processing

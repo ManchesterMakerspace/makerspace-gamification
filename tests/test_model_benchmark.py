@@ -13,8 +13,8 @@ import pytest
 
 from ledger import llm_metrics
 from ledger.benchmark import control, docker, runner, sampler
-from ledger.benchmark.__main__ import Simulation, checked
-from ledger.benchmark.cases import MIX, build, digest, prepare, query_call
+from ledger.benchmark.__main__ import Simulation, checked, main
+from ledger.benchmark.cases import MIX, build, digest, prepare, query_call, text_only_dataset
 from ledger.benchmark.evaluate import similarity, validate
 from ledger.benchmark.report import compare, save
 from ledger.messages import ChatAPI, ChatTransportError
@@ -201,6 +201,140 @@ def test_compare_flags_meaningful_near_matches():
     assert similarity(text, other) == ("near match", ["numbers changed", "negations changed"])
     assert similarity("", "")[0] == "unavailable"
     assert "candidate failed or missing" in compare({"status": "accepted"}, {"status": "timeout"})["flags"]
+
+
+@pytest.mark.parametrize("command", ["run", "simulate"])
+@pytest.mark.parametrize("artifact", [None, "report.html", "recovery.json"])
+def test_used_output_is_preserved_before_host_preparation(tmp_path, cases, monkeypatch, capsys, command, artifact):
+    path = tmp_path / "comparison 01"
+    path.mkdir()
+    if artifact:
+        (path / artifact).write_text("previous run")
+    dataset = tmp_path / "cases.json"
+    save(dataset, cases)
+    for host in (docker.DockerHost, Simulation):
+        monkeypatch.setattr(host, "prepare", lambda self: pytest.fail("output collision must stop before preparation"))
+    with pytest.raises(SystemExit) as failure:
+        main([command, "--dataset", str(dataset), "--output", str(path)])
+    captured = capsys.readouterr()
+    assert failure.value.code == 2 and "Saving to" not in captured.out
+    assert "already exists" in captured.err and str(path) in captured.err
+    if artifact == "recovery.json":
+        assert "previous run has ended" in captured.err and "ledger-benchmark.sh recover" in captured.err
+        assert "omit --output" not in captured.err
+    else:
+        assert "omit --output" in captured.err
+    assert {f.name: f.read_text() for f in path.iterdir()} == ({artifact: "previous run"} if artifact else {})
+
+
+def test_text_only_simulation_replays_the_same_44_frozen_requests(cases, tmp_path, capsys):
+    dataset = deepcopy(cases)
+    for group in ("conversation", "caption"):
+        next(c for c in dataset["cases"] if c["group"] == group)["source"] = "fictionalized production"
+    dataset.update(sampled=2, skipped=3, sha256=digest(dataset["cases"]))
+    path = tmp_path / "cases.json"
+    save(path, dataset)
+    original = path.read_bytes()
+    root = tmp_path / "text"
+    main(["simulate", "--dataset", str(path), "--text-only", "--output", str(root), "--concurrent", "2"])
+    assert "44 prompts per model" in capsys.readouterr().err
+    assert path.read_bytes() == original
+    subset = checked(root / "dataset.json")
+    expected = [c for c in dataset["cases"] if c["group"] != "caption"]
+    assert len(expected) == 44 and subset["cases"] == expected
+    assert subset["source_sha256"] == dataset["sha256"] and subset["sha256"] == digest(expected)
+    assert subset["sampled"] == 1 and subset["skipped"] == 4
+    assert subset["excluded_image_ids"] == [f"caption-{i:02d}" for i in range(1, 7)]
+    assert text_only_dataset(subset) == subset
+    results = json.loads((root / "results.json").read_text(encoding="utf-8"))
+    assert results["dataset"] == subset
+    assert [m["role"] for m in results["models"]] == ["baseline", "candidate"]
+    for model in results["models"]:
+        assert len(model["passes"]) == 2
+        for run in model["passes"]:
+            assert [(r["id"], r["request_sha256"]) for r in run["rows"]] == [
+                (c["id"], digest(c["request"])) for c in expected]
+    html = (root / "report.html").read_text(encoding="utf-8")
+    assert "Text only" in html and "6 image prompts excluded" in html and "data:image/png" not in html
+
+
+def test_text_only_filters_by_actual_content_and_checks_source_first(cases, tmp_path):
+    dataset = deepcopy(cases)
+    image = next(c for c in dataset["cases"] if c["group"] == "caption")
+    image["group"] = "conversation"
+    dataset["cases"][0]["request"]["messages"].append(
+        {"role": "user", "content": [{"type": "text", "text": "Keep this."}]})
+    path = tmp_path / "cases.json"
+    save(path, dataset)
+    with pytest.raises(ValueError, match="modified dataset"):
+        main(["check", "--dataset", str(path), "--text-only"])
+    dataset["sha256"] = digest(dataset["cases"])
+    subset = text_only_dataset(dataset)
+    assert image["id"] in subset["excluded_image_ids"]
+    assert dataset["cases"][0] in subset["cases"]
+    with pytest.raises(ValueError, match="at least 20"):
+        text_only_dataset(prepare(20))
+
+
+@pytest.mark.parametrize("command", ["check", "run"])
+def test_older_gb10_keeps_full_vision_guard_and_accepts_explicit_text_only(
+        command, cases, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "cases.json"
+    save(path, cases)
+    args = [command, "--dataset", str(path)]
+    monkeypatch.setattr(docker.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(docker.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(docker.subprocess, "check_output", lambda *a, **kw: "NVIDIA GB10, 580.99, GPU-0")
+    monkeypatch.setattr(docker, "docker", lambda *a, **kw: pytest.fail("Should not contact Docker"))
+    if command == "run":
+        args.extend(["--output", str(tmp_path / "full")])
+    with pytest.raises(docker.DriverError, match="580.99.*R595.*--text-only"):
+        main(args)
+    if command == "run":
+        assert not (tmp_path / "full" / "recovery.json").exists()
+        args[-1] = str(tmp_path / "text")
+
+    def reached_preflight():
+        raise RuntimeError("driver check passed")
+
+    monkeypatch.setattr(docker.memory, "processes", reached_preflight)
+    with pytest.raises(RuntimeError, match="driver check passed"):
+        main([*args, "--text-only"])
+    assert "44 prompts per model" in capsys.readouterr().err
+
+    # Replaying a saved subset must use the same mode as the original run.
+    subset = tmp_path / "subset.json"
+    save(subset, text_only_dataset(cases))
+    args[2] = str(subset)
+    if command == "run":
+        args[-1] = str(tmp_path / "replay")
+    with pytest.raises(RuntimeError, match="driver check passed"):
+        main(args)
+    assert "44 prompts per model" in capsys.readouterr().err
+
+
+def test_check_rejects_inconsistent_text_only_metadata(cases, tmp_path):
+    path = tmp_path / "cases.json"
+    subset = text_only_dataset(cases)
+    save(path, {**cases, "text_only": True, "excluded_image_ids": [], "source_sha256": cases["sha256"]})
+    with pytest.raises(ValueError, match="Image request in a text-only dataset"):
+        checked(path)
+    save(path, {**subset, "excluded_image_ids": [subset["cases"][0]["id"]]})
+    with pytest.raises(ValueError, match="text-only dataset metadata"):
+        checked(path)
+    subset.pop("excluded_image_ids")
+    save(path, subset)
+    with pytest.raises(ValueError, match="text-only dataset metadata"):
+        checked(path)
+
+
+def test_text_only_still_enforces_unconditional_driver_floor_for_both_profiles():
+    for spec in ({"candidate": {"gb10_driver": 595}}, {"baseline": {"gb10_driver": 595}}):
+        host = docker.DockerHost(**spec, text_only=True)
+        with pytest.raises(docker.DriverError, match="R595"):
+            host.check_driver("NVIDIA GB10, 580.99, GPU-0")
+        host.check_driver("NVIDIA GB10, 595.01, GPU-0")
+        host.check_driver("NVIDIA H100, 580.99, GPU-0")
 
 
 def test_complete_simulation_pairs_exact_inputs_and_no_html_injection(tmp_path):
@@ -407,7 +541,8 @@ def test_warmup_is_separate_and_matched_decode_measurement(tmp_path):
     assert len(model["passes"][0]["rows"]) == 2
 
 
-def test_preflight_and_maintenance_use_production_image_without_replacing_it(monkeypatch, tmp_path):
+@pytest.mark.parametrize("text_only", [False, True])
+def test_preflight_and_maintenance_use_production_image_without_replacing_it(monkeypatch, tmp_path, text_only):
     shared = {"Destination": "/var/log/makerspace-ledger", "Source": "/custom/logs", "RW": True}
 
     def service(ident, name):
@@ -422,7 +557,8 @@ def test_preflight_and_maintenance_use_production_image_without_replacing_it(mon
     ai["Image"] = "sha256:production"
     ai["Config"]["Cmd"] = ["vllm", "serve", "nvidia/current", "--served-model-name", "alias",
                            "--host", "0.0.0.0", "--port", "8000", "--max-num-seqs", "4"]
-    services = [web, ai, service("interactive", "ledger-interactive"), service("image", "ledger-image")]
+    services = [web, ai, service("interactive", "ledger-interactive"), service("image", "ledger-image"),
+                service("knowledge", "ledger-knowledge")]
     commands = []
 
     def fake(*args, **kwargs):
@@ -432,7 +568,7 @@ def test_preflight_and_maintenance_use_production_image_without_replacing_it(mon
         if args[0] == "inspect":
             return json.dumps([web] if args == ("inspect", "web") else services)
         if args[0] == "ps":
-            return "web ai interactive image" if args[1] == "-q" else ""
+            return " ".join(s["Id"] for s in services) if args[1] == "-q" else ""
         if args[0] == "image":
             return json.dumps([{"Architecture": "arm64", "Id": args[-1]}])
         if args[0] == "run":
@@ -448,10 +584,16 @@ def test_preflight_and_maintenance_use_production_image_without_replacing_it(mon
     monkeypatch.setattr(docker, "docker", fake)
     monkeypatch.setattr(docker.subprocess, "check_output", lambda *a, **kw: "NVIDIA GB10, 595.10, GPU-0")
     monkeypatch.setattr(docker.memory, "processes", dict)
-    host = docker.DockerHost({"model": "example/next", "image": "vllm:next", "args": []})
-    assert host.prepare()["cache_volume"] == "test-cache"
+    host = docker.DockerHost({"model": "example/next", "image": "vllm:next", "args": [], "gb10_vision_driver": 595},
+                             text_only=text_only)
+    info = host.prepare()
+    assert ("exec", "knowledge", "python", "-m", "ledger.benchmark.control", "check") in commands
+    assert info["cache_volume"] == "test-cache"
+    assert info["production"]["args"] == ["--max-num-seqs", "4"]
     assert host.profiles["baseline"]["model"] == "nvidia/current"
-    assert host.profiles["baseline"]["args"] == ["--max-num-seqs", "4"]
+    flags = ["--language-model-only"] if text_only else []
+    assert host.profiles["baseline"]["args"] == ["--max-num-seqs", "4", *flags]
+    assert host.profiles["candidate"]["args"] == flags
     assert host.original == "alias"
     assert all(c[0] != "stop" for c in commands)
     host.pause(tmp_path)

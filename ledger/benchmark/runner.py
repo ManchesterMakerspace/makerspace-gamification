@@ -13,6 +13,10 @@ from .evaluate import validate
 from .report import OK, publish, save
 
 
+class OutputExistsError(FileExistsError):
+    """The requested run directory was already in use before preparation."""
+
+
 def mock_reply(case, candidate):
     group = case["group"]
     content = "Try a small project in the workshop." if candidate else "Try a small project in the workshop!"
@@ -108,7 +112,11 @@ def execute(host, dataset, root: Path, concurrency=1):
         raise ValueError("Invalid dataset size or checksum")
     if not 1 <= concurrency <= 32:
         raise ValueError("Concurrency must be between 1 and 32")
-    root.mkdir(parents=True, exist_ok=False, mode=0o700)
+    try:
+        root.mkdir(parents=True, exist_ok=False, mode=0o700)
+    except FileExistsError as exc:
+        raise OutputExistsError(f"Benchmark output already exists at {root}") from exc
+    print(f"Saving to {root.resolve()}", flush=True)
     save(root / "dataset.json", dataset)
     report = {"started": datetime.now(UTC).isoformat(), "simulated": host.simulated,
               "dataset": dataset, "models": [], "restoration": "no changes"}

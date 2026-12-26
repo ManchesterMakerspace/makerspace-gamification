@@ -2,16 +2,17 @@
 import argparse
 import json
 import os
+import shlex
 import signal
 import sys
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .cases import digest, prepare
-from .docker import ControlError, DockerHost, control, service_id
+from .cases import digest, prepare, text_only_dataset
+from .docker import ControlError, DockerHost, DriverError, control, service_id
 from .report import save
-from .runner import execute, mock_reply
+from .runner import OutputExistsError, execute, mock_reply
 
 
 class Simulation:
@@ -51,9 +52,17 @@ def load(path):
 def checked(path):
     data = load(path)
     cases = data["cases"]
+    ids = {c["id"] for c in cases}
     if (data["version"] != 1 or not 20 <= len(cases) <= 50 or data["sha256"] != digest(cases)
-            or len({c["id"] for c in cases}) != len(cases)):
+            or len(ids) != len(cases)):
         raise ValueError("Invalid or modified dataset")
+    if data.get("text_only"):
+        excluded = data.get("excluded_image_ids")
+        if (data["text_only"] is not True or not isinstance(excluded, list)
+                or not all(isinstance(key, str) for key in excluded)
+                or len(set(excluded)) != len(excluded) or ids.intersection(excluded)
+                or len(cases) + len(excluded) > 50 or not data.get("source_sha256")):
+            raise ValueError("Invalid text-only dataset metadata")
     for case in cases:
         body = case["request"]
         if (body["stream"] is not False or "model" in body or not 0 < case["deadline"] <= 300
@@ -63,6 +72,8 @@ def checked(path):
             content = message.get("content")
             if isinstance(content, list):
                 for item in content:
+                    if data.get("text_only") and item["type"] == "image_url":
+                        raise ValueError("Image request in a text-only dataset")
                     if item["type"] != "text" and (item["type"] != "image_url" or
                             not item["image_url"]["url"].startswith("data:image/png;base64,")):
                         raise ValueError("Only embedded PNG fixtures are supported")
@@ -89,12 +100,15 @@ def main(argv=None):
     recover.add_argument("output", type=Path)
     for cmd in (check, run, demo):
         cmd.add_argument("--dataset", type=Path, required=cmd != demo)
+        cmd.add_argument("--text-only", action="store_true",
+                         help="Exclude image requests and disable vision on both temporary servers")
     for cmd in (check, run):
         cmd.add_argument("--baseline", type=Path, help="Defaults to the current deployed image and cached model")
         cmd.add_argument("--candidate", type=Path, default=Path(__file__).with_name("qwen4.json"))
         cmd.add_argument("--startup-timeout", type=int, default=1200)
     for cmd in (run, demo):
-        cmd.add_argument("--output", type=Path, help="A new directory for this run")
+        cmd.add_argument("--output", type=Path,
+                         help="A new path. Omit for a UTC timestamped directory under ledger-benchmarks/")
         cmd.add_argument("--concurrent", type=int, nargs="?", const=4, default=1, metavar="N",
                          help="Add a second pass at concurrency N (default 4 when supplied)")
     args = parser.parse_args(argv)
@@ -120,22 +134,36 @@ def main(argv=None):
         print("Original model healthy and maintenance hold released.")
         return
     dataset = checked(args.dataset) if args.dataset else prepare(50)
+    text_only = args.text_only or dataset.get("text_only", False)
+    if text_only:
+        try:
+            dataset = text_only_dataset(dataset)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(f"Text only · {len(dataset['cases'])} prompts per model · "
+              f"{len(dataset['excluded_image_ids'])} image prompts excluded", file=sys.stderr)
     if args.command == "simulate":
         host = Simulation()
     else:
         if args.startup_timeout <= 0:
             parser.error("Choose a positive startup timeout")
-        host = DockerHost(load(args.candidate), load(args.baseline) if args.baseline else None, args.startup_timeout)
+        host = DockerHost(load(args.candidate), load(args.baseline) if args.baseline else None,
+                          args.startup_timeout, text_only=text_only)
     if args.command == "check":
         print(json.dumps({"host": host.prepare(), "profiles": host.profiles}, indent=2))
         return
     output = args.output or Path("ledger-benchmarks") / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    print(f"Saving to {output.resolve()}", flush=True)
     try:
         execute(host, dataset, output, args.concurrent)
-    finally:
+    except OutputExistsError as exc:
+        if (output / "recovery.json").exists():
+            parser.error(f"{exc}. Found recovery.json. Confirm the previous run has ended before recovery. "
+                         f"If it was interrupted, run bash scripts/ledger-benchmark.sh recover {shlex.quote(str(output))}")
+        parser.error(f"{exc}. Choose a new --output path or omit --output for a timestamped directory.")
+    except BaseException:
         if (output / "recovery.json").exists():
             print(f"Recovery required. Run the recover command for {output}", file=sys.stderr)
+        raise
     print((output / "report.html").resolve())
 
 
@@ -146,5 +174,5 @@ if __name__ == "__main__":
         signal.signal(signal.SIGHUP, interrupted)
     try:
         main()
-    except ControlError as exc:
+    except (ControlError, DriverError) as exc:
         sys.exit(str(exc))

@@ -2,7 +2,7 @@
   "model": "Qwen/Qwen4-35B-A3B-FP8",
   "revision": "main",
   "image": "vllm/vllm-openai:qwen4",
-  "gb10_driver": 595,
+  "gb10_vision_driver": 595,
   "args": [
     "--tensor-parallel-size",
     "1",
