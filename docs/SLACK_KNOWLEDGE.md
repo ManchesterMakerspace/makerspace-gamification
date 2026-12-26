@@ -1,19 +1,29 @@
 # Public Slack knowledge
 
 The optional knowledge pipeline imports native Slack public-channel JSON ZIP
-exports. It groups replies with their parent, screens and distills each thread
+exports and can collect new messages in all joined public channels. It groups replies with their parent, screens and distills each thread
 using the existing private Qwen service, and indexes the result through
 LangChain. It does not import DMs or private channels. Exported public content
 can inform answers in other public channels and DMs; it is historical evidence,
 not current policy, safety clearance or authority. Source links are generated
 from validated Slack identifiers. Existing Python authorization remains in force.
 
+## Live and imported sources
+
+For [enhanced discussion](LEDGER_DISCUSSION.md), enable `advice` and `LEDGER_KNOWLEDGE_ENABLED=true`. Advice uses a dated resolution from a relevant public summary, with the source link built from Slack IDs. It cannot fill gaps in official pricing, publication, qualifications or availability. Search is optional. Failed searches leave independently verified facts available.
+
+`LEDGER_KNOWLEDGE_LIVE_ENABLED=true` enables live intake. Start the separate `ledger-knowledge` service with the knowledge profile. The command is `ledger worker --queue knowledge`. After a 30-second quiet period per thread, the worker runs summarization and indexing. Message edits invalidate prior evidence before extraction. Message deletions retain removal markers. Keep delivering Slack edit and removal events when pausing collection. A live source must remain public and joined. Pure export history may come from unjoined public channels. Sources with both kinds of evidence retain live checks. Private, externally shared and bot content is excluded. Direct messages do not enter shared knowledge.
+
+Set `LEDGER_KNOWLEDGE_EXCLUDED_CHANNELS` to comma-separated Slack channel IDs on all readers, importers and workers. Recreate them when this value changes. This blocks old and new evidence for those channels without erasing records. Use `knowledge-remove` below for durable thread removal. Pausing new intake does not erase older evidence. Disable search as well to stop all use. After outages, confirm sources are still public and reimport affected public history to reconcile missed edits. For deleted posts absent from an export, remove the affected thread explicitly.
+
+**Allow observation** controls personal activity use, including engagement, suggestions and configured ambient replies. It does not exclude public posts from shared answers. Never use this shared index as a source for member profiles, invitations, XP or individual suggestions.
+
 ## Deployment
 
 Provision the updated `ledger_knowledge` Mongo role grants in
 [MongoDB access](MONGODB_ACCESS.md). Build the Ledger image and start the
 private services with `docker compose --profile knowledge up -d --build
-ledger-embeddings ledger-chroma`. The pinned CPU embedding model downloads on
+ledger-embeddings ledger-chroma ledger-knowledge`. The pinned CPU embedding model downloads on
 first startup; the embedding cache and Chroma index have separate named
 volumes. No service port is published by the supplied Compose configuration.
 Pin image digests for the deployment after verifying the images and model on
@@ -31,10 +41,10 @@ the observation preference. Notice, preference, configured channel, live bot
 membership and source versions are rechecked before delivery. A two-minute
 per-channel cooldown and a relevance threshold limit replies. Slack ingress
 temporarily retains received events in the durable inbox until processing;
-terminal configured-channel event payloads have text, blocks, attachments and
+terminal configured-channel payloads and Slack messages processed with live collection or enhanced discussion enabled have text, blocks, attachments and
 files removed from the event and its message/previous-message fields.
 
-Update any Google Doc override to the complete [version 57 matrix](PROMPT_MATRIX.md)
+Update any Google Doc override to the complete [version 60 matrix](PROMPT_MATRIX.md)
 and run `/ledger-admin reload-prompts`. Existing reserved deliveries retain their saved
 policy and text; no external document is published automatically.
 

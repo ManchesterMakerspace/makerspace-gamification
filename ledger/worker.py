@@ -14,7 +14,7 @@ from pymongo.errors import ConnectionFailure
 from slack_sdk.errors import SlackApiError
 from bson import json_util
 
-from . import invitation_audit
+from . import invitation_audit, discussion_router
 from .community import Community, enqueue_project_home_refresh
 from .domain import Denied, Ledger, enqueue_home_refresh
 from .llm_metrics import capture
@@ -145,7 +145,9 @@ class Worker:
                 if collection == "ledger_inbox" and current.get("kind") == "slack_event" and status in ("done", "failed", "cancelled"):
                     payload = current.get("payload") or {}
                     configured = {value.strip() for value in os.environ.get("LEDGER_KNOWLEDGE_AMBIENT_CHANNELS", "").split(",")}
-                    if payload.get("type") == "message" and payload.get("channel") in configured:
+                    if (payload.get("type") in ("message", "app_mention") and
+                            (payload.get("channel") in configured or discussion_router.configured()
+                             or os.getenv("LEDGER_KNOWLEDGE_LIVE_ENABLED", "").lower() in ("1", "true", "yes"))):
                         # Keep event identifiers for deduplication and ticket recovery, but
                         # never retain completed ambient-channel message bodies in the inbox.
                         for field in ("text", "blocks", "attachments", "files"):
@@ -785,6 +787,13 @@ class Worker:
 
     def event(self, event, key, attempts=1):
         kind = event.get("type")
+        if kind == "message":
+            if discussion_router.configured() and event.get("subtype") in ("message_deleted", "message_changed"):
+                ts = (event.get("deleted_ts") or (event.get("message") or {}).get("ts")
+                      or (event.get("previous_message") or {}).get("ts"))
+                discussion_router.invalidate(self, event.get("channel"), ts)
+            from .live_knowledge import capture as capture_public
+            capture_public(self, event)
         from . import invitation_notices as notices
         notices.event(self, event)
         if kind == "message" and not event.get("subtype"):
@@ -965,7 +974,8 @@ class Worker:
         if not channel:
             return
         if event.get("subtype") in ("message_changed", "message_deleted"):
-            ts = event.get("deleted_ts") or event.get("message", {}).get("ts")
+            ts = (event.get("deleted_ts") or (event.get("message") or {}).get("ts")
+                  or (event.get("previous_message") or {}).get("ts"))
             context_key = f"message:{channel}:{ts}"
             prior = self.store.get("ledger_context", context_key)
             if not prior:
@@ -987,6 +997,19 @@ class Worker:
         file_share = kind == "message" and event.get("subtype") == "file_share"
         if event.get("bot_id") or (event.get("subtype") and not file_share):
             return "ignored_bot_or_subtype"
+        from .invitation_history import withdrawal
+        if member and withdrawal(event):
+            self.ledger.leave(sid(member["_id"]), event["user"])
+            return "opt_out_saved"
+        if discussion_router.configured() and not file_share:
+            if not discussion_router.local_human(self, event):
+                return "ignored_bot_or_subtype"
+            if not member or member.get("status") in ("suspended", "revoked"):
+                thread = event.get("thread_ts") or event.get("ts")
+                if (self.chat_addressed(event.get("text", ""), kind, channel.startswith("D"))
+                        or self.store.get("ledger_context", f"thread:{channel}:{thread}")):
+                    if discussion_router.route(self, event, member):
+                        return "reply_queued"
         if not member:
             return "ignored_unlinked_identity"
         if kind == "message" and event.get("thread_ts"):
@@ -999,10 +1022,6 @@ class Worker:
         member_id = sid(member["_id"])
         is_dm = event.get("channel_type") == "im" or channel.startswith("D")
         text = event.get("text", "")
-        from .invitation_history import withdrawal
-        if is_dm and withdrawal(event):
-            self.ledger.leave(member_id, event["user"])
-            return "opt_out_saved"
         self.ledger.require_member(member_id)
         managed = {c["channel_id"] for c in self.store.select("ledger_channels", {"kind": "channel"})}
         thread = event.get("thread_ts") or event.get("ts")
@@ -1039,6 +1058,20 @@ class Worker:
             if not self.store.atomic(reserve_ambient):
                 return "ignored_ambient_cooldown"
         message_id = f"message:{channel}:{event['ts']}"
+        if (discussion_router.configured() and (addressed or continuing or ambient_knowledge
+                or (channel in managed and "?" in text))):
+            game = discussion_router.game_part(text)
+            if discussion_router.route(self, event, member, ambient=ambient_knowledge,
+                                       managed=not (addressed or continuing or ambient_knowledge)):
+                if not is_dm and not game:
+                    from .engagement import Engagement
+                    Engagement(self.ledger).capture(member_id, f"discussion:{channel}:{event['ts']}", "message", text, channel,
+                        datetime.fromtimestamp(float(event["ts"]), timezone.utc))
+                if not game or ambient_knowledge:
+                    return "reply_queued"
+                text = game
+            if not discussion_router.current(member) and not game:
+                return "ignored_unverified_discussion"
         self.store.atomic(lambda s: s.put("ledger_context", {"_id": message_id, "kind": "message", "member_id": member_id,
             "channel": channel, "thread": thread, "text": text[:6000], "at": event["ts"], "at_order": float(event["ts"]), "conversation_requested": bool(addressed or continuing),
             "participating": self.ledger.active(member_id), "consent_generation": (self.ledger.participant(member_id) or {}).get("consent_generation", 0),
@@ -1855,6 +1888,12 @@ class Worker:
     def outbox(self, job):
         p = job["payload"]
         kind = job["kind"]
+        if kind == "knowledge_update":
+            from .live_knowledge import process
+            return process(self, job)
+        if kind == "discussion":
+            from .discussion_delivery import deliver
+            return deliver(self, job)
         if kind in ("invitation_audit", "invitation_status"):
             if kind == "invitation_status" and (self.store.get("ledger_catalog", "control") or {}).get("paused"):
                 raise ReviewDeliveryBusy()
@@ -2078,8 +2117,8 @@ class Worker:
                     or info.get("is_member") is not True or info.get("is_channel") is not True or info.get("is_private") is True):
                 raise Denied("Knowledge replies are no longer enabled.")
             text = ("Staff enabled The Ledger to consider public questions in selected channels and, when useful, "
-                    "answer using imported public Slack discussions. This is separate from audit-only observation; "
-                    "neither changes XP, ranks, or permissions. To opt out of these ambient replies, use /ledger preferences "
+                    "answer using public Slack history and joined public discussions. Shared knowledge is independent of personal observation. "
+                    "Neither changes XP, ranks, or permissions. To opt out of these ambient replies, use /ledger preferences "
                     "and uncheck Allow observation. Direct questions to The Ledger still work.")
             dm = self.slack.conversations_open(users=uid)["channel"]["id"]
             self.assert_live_job(job)
@@ -2265,10 +2304,12 @@ class Worker:
                         response_text = "I don't have an available profile photo description for them yet."
                     composed = {"text": response_text, "outcome": "generated", "tool_calls": [], "latency": 0}
                 else:
+                    from .knowledge_visibility import allowed
                     with capture("conversation") as metrics:
                         composed = converse(self.ledger, self.composer, member_id, request["text"], history,
                             p["channel"].startswith("D"), selection, use_tools=p.get("use_tools", False), ambient=p.get("ambient", False),
-                            ambient_knowledge=p.get("ambient_knowledge", False))
+                            ambient_knowledge=p.get("ambient_knowledge", False),
+                            source_allowed=(lambda item: allowed(self, item)) if os.getenv("SLACK_TEAM_ID") else None)
                 if metrics:
                     composed.update(metrics.fields(accepted=composed["outcome"] == "generated"))
                 composed.update(matrix_version=selection["matrix"]["version"], matrix_sha256=selection["matrix"]["sha256"],
@@ -2293,9 +2334,15 @@ class Worker:
                 raise Denied("Knowledge ambient reply identity changed.")
             if composed.get("knowledge_sources"):
                 from .query_tools import knowledge_enabled
+                from .knowledge_visibility import allowed
                 try:
                     from .knowledge_index import KnowledgeIndex
-                    valid = knowledge_enabled() and KnowledgeIndex.from_env(self.store, self.ledger.sources).valid_evidence(composed["knowledge_sources"])
+                    evidence = composed["knowledge_sources"]
+                    valid = (knowledge_enabled() and not discussion_router.configured()
+                             and discussion_router.current(self.ledger.sources.identity(uid))
+                             and self.valid_identity(member_id) == p.get("slack_id")
+                             and (not os.environ.get("SLACK_TEAM_ID") or all(allowed(self, src) for src in evidence))
+                             and KnowledgeIndex.from_env(self.store, self.ledger.sources).valid_evidence(evidence))
                 except Exception:
                     valid = False
                 if not valid:

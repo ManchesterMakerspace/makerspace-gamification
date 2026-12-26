@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 
 import requests
 
+from .knowledge_visibility import excluded
+
 COLLECTION = "ledger_knowledge"
 _CHANNEL = re.compile(r"C[A-Z0-9]+\Z")
 _TIMESTAMP = re.compile(r"[0-9]{1,16}\.[0-9]{1,6}\Z")
@@ -71,6 +73,13 @@ def thread_url(channel, ts):
         return None
     whole, fraction = ts.split(".")
     return f"https://app.slack.com/archives/{channel}/p{whole}{fraction.ljust(6, '0')}"
+
+
+def _current(record, generation):
+    return bool(record and generation and record.get("status") == "ready"
+                and record.get("generation") == record.get("indexed_generation") == generation
+                and record.get("workspace_id", "") == os.getenv("SLACK_TEAM_ID", "").strip()
+                and not excluded(record.get("channel_id")))
 
 
 def summary_text(summary):
@@ -278,8 +287,7 @@ class KnowledgeIndex:
                 continue
             metadata = doc.metadata
             record = self.store.get(COLLECTION, metadata.get("thread_id"))
-            if (not record or record.get("status") != "ready" or record.get("generation") != metadata.get("generation")
-                    or record.get("indexed_generation") != record.get("generation")):
+            if not _current(record, metadata.get("generation")):
                 continue
             url = thread_url(record.get("channel_id"), record.get("thread_ts"))
             if not url or channel_name and record.get("channel_name") != channel_name:
@@ -316,8 +324,7 @@ class KnowledgeIndex:
             if not isinstance(item, dict) or not item.get("thread_id") or not item.get("generation"):
                 return False
             current = self.store.get(COLLECTION, item["thread_id"])
-            if (not current or current.get("status") != "ready" or current.get("generation") != item["generation"]
-                    or current.get("indexed_generation") != current.get("generation")):
+            if not _current(current, item["generation"]):
                 return False
             if thread_url(current.get("channel_id"), current.get("thread_ts")) != item.get("url"):
                 return False

@@ -28,9 +28,10 @@ from .benchmark.control import step as admitted_step
 from . import invitation_notices, scheduled_invitations, suggestions
 
 
+KNOWLEDGE_KINDS = ["knowledge_update"]
 CHANNEL_KINDS = ["remove", "invite", "provision_slot", "review_channel_invite", "intro_maintain"]
 RESULT_KINDS = ["summary_flush", "summary_delivery"]
-INTERACTIVE_KINDS = ["conversation", "guidance", "community_count_reply", "sponsor_report", "kudos_submit",
+INTERACTIVE_KINDS = ["discussion", "conversation", "guidance", "community_count_reply", "sponsor_report", "kudos_submit",
                      "kudos_submission_reply", "invitation_status"]
 HOME_KINDS = ["home_publish", "home_profile_photo"]
 AVATAR_KINDS = ["avatar_generate", "avatar_reference"]
@@ -44,6 +45,8 @@ def periodic_reconcile_key(timestamp):
 
 def outbox_filters(queue):
     """Disjoint lanes: slow routine delivery cannot claim interactive/results work."""
+    if queue == "knowledge":
+        return {"kinds": KNOWLEDGE_KINDS}
     if queue == "invitations":
         return {"kinds": scheduled_invitations.KINDS}
     if queue == "suggestions":
@@ -59,7 +62,7 @@ def outbox_filters(queue):
     if queue == "interactive":
         return {"kinds": INTERACTIVE_KINDS}
     return {"exclude": CHANNEL_KINDS + RESULT_KINDS + INTERACTIVE_KINDS + HOME_KINDS + AVATAR_KINDS
-            + ANOMALY_KINDS + suggestions.KINDS + scheduled_invitations.KINDS}
+            + ANOMALY_KINDS + KNOWLEDGE_KINDS + suggestions.KINDS + scheduled_invitations.KINDS}
 
 
 def home_should_yield(store):
@@ -219,7 +222,7 @@ def main():
     parser.add_argument("--run-id", help="Identifier for suggestions-backfill. Reuse it to resume the same run.")
     parser.add_argument("--verify", action="store_true", help="Compare prepared optimized reads with legacy reads without sending messages")
     parser.add_argument("--port", type=int, default=3000)
-    parser.add_argument("--queue", choices=["all", "inbox", "outbox", "channels", "engagement", "results", "interactive", "avatars", "suggestions"], default="all")
+    parser.add_argument("--queue", choices=["all", "inbox", "outbox", "channels", "engagement", "results", "interactive", "avatars", "suggestions", "knowledge"], default="all")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     if args.run_id is not None and args.action != "suggestions-backfill":
@@ -415,7 +418,7 @@ def main():
                 except Exception as exc:
                     logging.warning("Worker queue %s unavailable: %s", queue, type(exc).__name__)
                     stop.wait(2)
-        queues = ["inbox", "outbox", "channels", "engagement", "results", "interactive", "homes", "avatars", "suggestions"] if args.queue == "all" else [args.queue, "homes"] if args.queue == "outbox" else [args.queue]
+        queues = ["inbox", "outbox", "channels", "engagement", "results", "interactive", "homes", "avatars", "suggestions", "knowledge"] if args.queue == "all" else [args.queue, "homes"] if args.queue == "outbox" else [args.queue]
         if "outbox" in queues:
             queues.append("invitations")
         threads = [Thread(target=run, args=(q,), name=q, daemon=True) for q in queues]

@@ -128,7 +128,7 @@ def test_compose_maps_configurable_host_path_for_every_ledger_client():
     services = yaml.safe_load((root / "compose.yaml").read_text())["services"]
     services.update(yaml.safe_load((root / "compose.anomaly.yaml").read_text())["services"])
     for name in ("web", "accounting", "delivery", "channels", "results", "interactive",
-                 "suggestions", "engagement", "avatars", "anomaly"):
+                 "suggestions", "engagement", "avatars", "anomaly", "knowledge"):
         service = services["ledger-" + name]
         assert {"type": "bind", "source": "${LEDGER_LLM_LOG_DIR:-/var/log/makerspace-ledger/}",
                 "target": service["environment"]["LEDGER_LLM_LOG_DIR"]} in service["volumes"]

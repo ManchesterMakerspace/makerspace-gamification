@@ -61,6 +61,8 @@ LEDGER_URI=mongodb+srv://gamification_ledger_writer:ENCODED_PASSWORD@YOUR_CLUSTE
 
 Replace the placeholders and URL-encode credentials. Database selection is: the connection-specific `*_DATABASE`, then legacy `MONGO_DATABASE`, then that URI's database path, then `makerauth`. Each missing URI can fall back to legacy `MONGO_URI` for compatibility. `MLAB_URI` never implicitly supplies `LEDGER_URI`, nor the reverse; without the explicit counterpart or legacy fallback, startup fails. Remove the legacy variables after migrating to separate credentials.
 
+For [discussion](LEDGER_DISCUSSION.md), the example source role includes every optional topic. Compare actual grants before rollout and omit unused collections, including `google_events` when no Google calendar is configured. Collection privileges do not constrain fields. The reader projects fixed fields and never searches member invoices or attendees to answer these questions. `discussion` and `knowledge_update` jobs reuse `ledger_outbox`. Short-lived discussion context uses `ledger_context`. No new collection is necessary.
+
 ## Atlas: use Custom Database Roles
 
 **Atlas does not support `db.createRole()` through mongosh.** Its supported provisioning interfaces are Custom Database Roles in the UI, the Atlas CLI, and the Atlas Administration API. The requested JavaScript definitions are in [mongodb-roles.js](../examples/mongodb-roles.js); they emit the actual Atlas action/resource schema. The self-managed `db.createRole()` equivalent is in [create-gamification-role.mongosh.js](../examples/create-gamification-role.mongosh.js). [MongoDB compatibility reference](https://www.mongodb.com/docs/manual/reference/method/db.createrole/), [Atlas custom roles](https://www.mongodb.com/docs/atlas/security-add-mongodb-roles/).
@@ -106,6 +108,10 @@ Quest-inspiration redaction also reads a complete bounded `members` directory th
 | Resources | MongoDB actions | Reason |
 | --- | --- | --- |
 | `members`, `slack_users`, `shops`, `tools`, `tool_checkouts`, `volunteer_credits`, `volunteer_tasks`, `volunteer_events`, `earned_memberships`, `groups`, `checkins`, `cards`, `fix_tickets`, `fix_ticket_events` in the source database | `find` | Identity, review scope, catalog, evidence, membership, read-only queries, public aggregate counts, arrival resolution, and ticket verification quests |
+| `invoice_options`, `locations` | `find` | Published recurring plans, linked fees and rental prices, hidden-name checks for advice and floors belonging to visible tools |
+| `rental_types`, `rental_spots`, `rentals` | `find` | Rental listings. Assignments expose only number and hold status to the reader. |
+| `eventbrite_events` and conditionally `google_events` | `find` | Listed class occurrences and silent reminder exclusions when `GOOGLE_EVENTS_CALENDAR_ID` is set |
+| `ledger_knowledge` in the Ledger database | `find`, `insert`, `update`, `createIndex` | Screened public threads, generations and tombstones. `ledger init` creates the `workspace_id, channel_id, messages.ts` index for removals lacking the root timestamp. |
 | Optional `fix_tickets` source collection | `find`, `update` | Advance only the ticket `revision` and `updated_at` atomically with a Ledger-authored note event |
 | Optional `fix_ticket_events` source collection | `find`, `insert` | Idempotently create a completed `note` event for a quest response |
 | `ledger_participants`, `ledger_relationships`, `ledger_rulesets`, `ledger_catalog`, `ledger_evidence`, `ledger_awards`, `ledger_quests`, `ledger_projects`, `ledger_channels`, `ledger_message_templates`, `ledger_inbox`, `ledger_outbox`, `ledger_context`, `ledger_files`, `ledger_homes` in the Ledger database | `find`, `insert`, `update` | Reads, upserts, accounting, leased jobs, cached Slack file references, and confirmed complete App Home snapshots with rank and profile-photo description metadata |

@@ -105,7 +105,7 @@ class Engagement:
                 if doc.get("channel") not in {c["channel_id"] for c in self.l.store.select("ledger_channels", {"kind": "channel"})}:
                     raise Denied("Observation channel is no longer configured.")
                 live = self.l.store.get("ledger_context", doc["source"])
-                if not live or live["member_id"] != member or live["text"][:2000] != doc["text"]:
+                if not live or live.get("member_id") != member or live.get("text", "")[:2000] != doc["text"]:
                     raise Denied("Original message changed or was deleted.")
             if doc["event_kind"] == "volunteer":
                 from .sources import object_id

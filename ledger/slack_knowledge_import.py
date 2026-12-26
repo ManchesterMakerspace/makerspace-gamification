@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 from threading import local
 from uuid import uuid4
 
+from .knowledge_visibility import excluded, public_channel
 from .llm_metrics import capture
 from .storage import now
 
@@ -94,22 +95,70 @@ def display_name(user):
     return "Unknown"
 
 
-def _human_text(message):
+def local_source(row, workspace_id):
+    return (all(row.get(key, workspace_id) == workspace_id
+                for key in ("team", "team_id", "user_team", "source_team", "context_team_id"))
+            and not row.get("is_ext_shared") and not row.get("is_shared") and not row.get("is_stranger")
+            and all(team == workspace_id for team in row.get("shared_team_ids") or []))
+
+
+def human_text(message):
     if not isinstance(message, dict) or message.get("type", "message") != "message":
         return None
-    if message.get("bot_id") or message.get("subtype") in {
-        "channel_join", "channel_leave", "bot_message", "channel_topic", "channel_purpose",
-        "channel_name", "channel_archive", "channel_unarchive", "message_deleted", "message_changed",
-    }:
+    if (any(message.get(key) for key in ("bot_id", "bot_profile", "app_id"))
+            or message.get("subtype") not in (None, "thread_broadcast", "file_share", "me_message")):
         return None
     user, text = message.get("user"), message.get("text")
-    if not isinstance(user, str) or not ID.fullmatch(user) or not isinstance(text, str):
+    if (not isinstance(user, str) or not ID.fullmatch(user) or not user.startswith(("U", "W"))
+            or user == "USLACKBOT" or not isinstance(text, str)):
         return None
     text = text.strip()
     plain = re.sub(r"[0-9#*]\ufe0f?\u20e3", "", SHORTCODE.sub("", text))
     if not any(unicodedata.category(char)[0] in ("L", "N") for char in plain):
         return None
     return text
+
+
+def source_message(row, text, user, revision, resolve=None):
+    sensitive = sensitive_text(text)
+    return {"ts": row["ts"], "user_id": row["user"], "display_name": display_name(user),
+            "text": MENTION.sub(resolve, text) if resolve else text, "revision": revision,
+            "source_text_hash": None if sensitive else digest(text), "sensitive": sensitive}
+
+
+def _export_message(event, users, public, workspace_id):
+    if not isinstance(event, dict) or not local_source(event, workspace_id):
+        return None
+    previous = event.get("previous_message") or {}
+    if event.get("subtype") == "message_deleted":
+        ts = event.get("deleted_ts") or previous.get("ts")
+        return previous.get("thread_ts") or event.get("thread_ts") or ts, {
+            "ts": ts, "revision": ts, "deleted": True}
+    changed = event.get("subtype") == "message_changed"
+    row = event.get("message") if changed else event
+    if not isinstance(row, dict):
+        return None
+    text = human_text(row)
+    uid = row.get("user")
+    edited = row.get("edited") if isinstance(row.get("edited"), dict) else {}
+    revision = edited.get("ts") or (event.get("event_ts") or event.get("ts") if changed else row.get("ts"))
+    root = row.get("thread_ts") or previous.get("thread_ts") or row.get("ts")
+    if (text is None or not local_source(row, workspace_id) or uid not in users
+            or users[uid].get("is_bot") or users[uid].get("is_app_user") or not local_source(users[uid], workspace_id)):
+        if not changed:
+            return None
+        timestamp(revision)
+        return root, {"ts": row.get("ts"), "revision": revision, "unverified": True}
+    timestamp(row.get("ts"))
+    timestamp(revision)
+
+    def resolve(match):
+        marker, identity = match.groups()
+        if marker == "@":
+            return "@" + display_name(users.get(identity, {"id": identity}))
+        return "#" + public.get(identity, {}).get("name", identity)
+
+    return root, source_message(row, text, users[uid], revision, resolve)
 
 
 def read_export(path, workspace_id):
@@ -142,8 +191,11 @@ def read_export(path, workspace_id):
             raise ExportError("Export must include users.json and channels.json")
         users = _directory(_json(archive, by_name["users.json"]), "user")
         channels = _directory(_json(archive, by_name["channels.json"]), "channel")
-        public = {key: row for key, row in channels.items()
-                  if key.startswith("C") and not row.get("is_private") and not row.get("is_ext_shared")}
+        # channels.json is the native public directory. Respect any more
+        # restrictive metadata even if a row appears in that directory.
+        public = {key: row for key, row in channels.items() if not excluded(key)
+                  and local_source(row, workspace_id)
+                  and public_channel({"is_channel": True, "is_private": False, **row})}
         folders = {}
         for cid, row in public.items():
             name = row.get("name")
@@ -162,34 +214,25 @@ def read_export(path, workspace_id):
                 raise ExportError("Channel message file must contain an array")
             cid = folders[parts[0]]
             for row in rows:
-                text = _human_text(row)
-                if text is None:
+                message = _export_message(row, users, public, workspace_id)
+                if message is None:
                     continue
-                ts = row.get("ts")
-                timestamp(ts)
-                thread_ts = row.get("thread_ts") or ts
+                thread_ts, record = message
+                timestamp(record["ts"])
                 timestamp(thread_ts)
-                edited = row.get("edited") if isinstance(row.get("edited"), dict) else {}
-                revision = edited.get("ts") or ts
-                timestamp(revision)
-                uid = row["user"]
-                if users.get(uid, {}).get("is_bot") or users.get(uid, {}).get("is_app_user"):
-                    continue
-                def resolve(match):
-                    marker, identity = match.groups()
-                    if marker == "@":
-                        return "@" + display_name(users.get(identity, {"id": identity}))
-                    return "#" + public.get(identity, {}).get("name", identity)
-                raw_sensitive = sensitive_text(text)
-                raw_hash = None if raw_sensitive else digest(text)
-                text = MENTION.sub(resolve, text)
-                record = {"ts": ts, "user_id": uid, "display_name": display_name(users.get(uid, {"id": uid})),
-                          "text": text, "revision": revision, "source_text_hash": raw_hash,
-                          "sensitive": raw_sensitive}
                 key = f"{workspace_id}:{cid}:{thread_ts}"
                 thread = normalized.setdefault(key, {"_id": key, "workspace_id": workspace_id,
                     "channel_id": cid, "channel_name": public[cid]["name"], "thread_ts": thread_ts, "messages": []})
                 thread["messages"].append(record)
+        # A sparse deletion or edit may sit in a later file than its parent.
+        # Resolve all such rows before the first thread is sent to extraction.
+        parents = {(thread["channel_id"], m["ts"]): thread for thread in normalized.values()
+                   for m in thread["messages"] if m["ts"] != thread["thread_ts"]}
+        for key, thread in list(normalized.items()):
+            parent = parents.get((thread["channel_id"], thread["thread_ts"]))
+            if parent is not None:
+                parent["messages"].extend(thread["messages"])
+                del normalized[key]
         return list(normalized.values())
 
 
@@ -305,6 +348,92 @@ class QwenDistiller:
         raise ValueError("Thread exceeds hierarchical extraction limits")
 
 
+class Superseded(RuntimeError):
+    """A newer event revoked the import lease during extraction or indexing."""
+
+
+def locate_removal(store, thread):
+    """A Slack deletion can omit previous_message, including its root timestamp."""
+    ts = thread["thread_ts"]
+    if any((m.get("deleted") or m.get("unverified") or m["revision"] != ts) and m["ts"] == ts
+           for m in thread["messages"]):
+        matches = store.select(COLLECTION, {"workspace_id": thread["workspace_id"],
+            "channel_id": thread["channel_id"], "messages.ts": ts},
+            projection={"thread_ts": 1}, limit=1, max_time_ms=1000)
+        if matches:
+            return {**thread, **matches[0]}
+    return thread
+
+
+def schedule_update(store, key):
+    # Replace even a working lease. An obsolete worker can neither publish
+    # over this revision nor acknowledge the replacement job.
+    stamp = now()
+    store.put("ledger_outbox", {"_id": "knowledge-update:" + key, "kind": "knowledge_update",
+        "payload": {"thread_id": key}, "status": "pending", "attempts": 0,
+        "created_at": stamp, "available_at": stamp + timedelta(seconds=30)})
+
+
+def merge_thread(store, old, incoming):
+    """Build a screened, unpublished revision. A replacement revokes any active lease."""
+    if old.get("status") in ("removed", "quarantine"):
+        return old
+    # A deletion may precede the first export identifying a message as a
+    # reply. Check only the incoming reply IDs against standalone tombstones.
+    prefix = f"{incoming['workspace_id']}:{incoming['channel_id']}:"
+    replies = [prefix + m["ts"] for m in incoming["messages"] if m["ts"] != incoming["thread_ts"]]
+    markers = {r["_id"]: r for r in store.select(COLLECTION, {"_id": {"$in": replies},
+               "status": {"$in": ["removed", "pending"]}}, projection={"status": 1, "messages": 1})} if replies else {}
+    by_ts = {m["ts"]: m for m in old.get("messages", [])}
+    conflict = False
+    for message in incoming["messages"]:
+        ts = message["ts"]
+        previous = by_ts.get(ts)
+        marker = markers.get(prefix + ts, {})
+        if marker.get("status") == "removed":
+            message = {"ts": ts, "revision": ts, "deleted": True}
+        elif not message.get("deleted"):
+            for pending in marker.get("messages", []):
+                if (pending.get("unverified") and pending["ts"] == ts
+                        and timestamp(pending["revision"]) > timestamp(message["revision"])):
+                    message = pending
+        if message.get("deleted"):
+            if ts == incoming["thread_ts"]:
+                return {"_id": incoming["_id"], "status": "removed", "updated_at": now()}
+        elif previous:
+            revision, latest = timestamp(message["revision"]), timestamp(previous["revision"])
+            if previous.get("deleted") or revision < latest:
+                continue
+            if revision == latest and not previous.get("unverified"):
+                if message.get("unverified"):
+                    continue
+                if (previous["user_id"] != message["user_id"] or
+                        previous.get("source_text_hash", digest(previous["text"])) !=
+                        message.get("source_text_hash", digest(message["text"]))):
+                    conflict = True
+                elif old.get("live") or incoming.get("live"):
+                    # The ZIP may resolve mentions and names differently. The
+                    # original Slack text and author already match this revision.
+                    continue
+        by_ts[ts] = message
+    messages = sorted(by_ts.values(), key=lambda row: timestamp(row["ts"]))
+    content_hash = digest(messages)
+    if old.get("source_hash") == content_hash:
+        return old
+    record = {k: incoming[k] for k in ("_id", "workspace_id", "channel_id", "channel_name", "thread_ts")}
+    if old.get("live") or incoming.get("live"):
+        record["live"] = True
+    sensitive = conflict or any(m.get("sensitive") or sensitive_text(m.get("text"))
+                                or sensitive_text(m.get("display_name")) for m in messages)
+    too_large = len(json.dumps(messages, ensure_ascii=False).encode()) > MAX_THREAD_BYTES
+    record["updated_at"] = now()
+    if sensitive or too_large:
+        record.update(status="quarantine", reason="sensitive_or_conflicting_content" if sensitive else "thread_too_large")
+    else:
+        record.update(status="pending", source_hash=content_hash, messages=messages)
+    return record
+
+
 class KnowledgeImporter:
     def __init__(self, store, distill, index):
         self.store, self.distill, self.index = store, distill, index
@@ -335,15 +464,17 @@ class KnowledgeImporter:
     def _assert_lease(self, thread_id, owner):
         current = self.store.get(COLLECTION, thread_id) or {}
         if current.get("import_lease") != owner or current.get("import_lease_until", now()) <= now():
-            raise RuntimeError("Knowledge import lease lost")
+            raise Superseded("Knowledge import lease lost")
 
-    def _put(self, record, owner):
+    def _put(self, record, owner, *, schedule=False):
         def commit(store):
             current = store.get(COLLECTION, record["_id"]) or {}
             if current.get("import_lease") != owner or current.get("import_lease_until", now()) <= now():
-                raise RuntimeError("Knowledge import lease lost")
+                raise Superseded("Knowledge import lease lost")
             record.update(import_lease=owner, import_lease_until=current["import_lease_until"])
             store.put(COLLECTION, record)
+            if schedule:
+                schedule_update(store, record["_id"])
         self.store.atomic(commit)
 
     def _release(self, thread_id, owner):
@@ -355,61 +486,53 @@ class KnowledgeImporter:
                 store.put(COLLECTION, record)
         self.store.atomic(release)
 
-    def import_thread(self, incoming):
+    def import_thread(self, incoming, *, verified_live=False):
+        team = os.getenv("SLACK_TEAM_ID", "").strip()
+        if excluded(incoming["channel_id"]) or team and incoming["workspace_id"] != team:
+            return "skip"
+        incoming = locate_removal(self.store, incoming)
         owner = self._acquire(incoming["_id"])
         if owner is None:
             return "busy"
         try:
-            return self._import_locked(incoming, owner)
+            return self._import_locked(incoming, owner, verified_live)
         finally:
             self._release(incoming["_id"], owner)
 
-    def _import_locked(self, incoming, owner):
+    def _import_locked(self, incoming, owner, verified_live):
         old = self.store.get(COLLECTION, incoming["_id"]) or {}
-        if old.get("status") == "removed":
-            self._assert_lease(incoming["_id"], owner)
-            self.index.remove(incoming["_id"])
-            return "removed"
-        if old.get("status") == "quarantine":
-            self._assert_lease(incoming["_id"], owner)
-            self.index.remove(incoming["_id"])
-            return "quarantine"
-        by_ts = {m["ts"]: m for m in old.get("messages", [])}
-        conflict = False
-        for message in incoming["messages"]:
-            previous = by_ts.get(message["ts"])
-            if previous and timestamp(message["revision"]) < timestamp(previous["revision"]):
-                continue
-            if (previous and timestamp(message["revision"]) == timestamp(previous["revision"])
-                    and (previous.get("user_id") != message["user_id"] or
-                         previous.get("source_text_hash", digest(previous["text"])) != message.get("source_text_hash", digest(message["text"])) )):
-                conflict = True
-            by_ts[message["ts"]] = message
-        messages = sorted(by_ts.values(), key=lambda row: timestamp(row["ts"]))
-        content_hash = digest(messages)
-        if old.get("source_hash") == content_hash and old.get("status") in ("ready", "skip"):
-            if old["status"] == "ready" and old.get("indexed_generation") != content_hash:
+        record = merge_thread(self.store, old, incoming)
+        # Offline imports cannot confirm access to the live portion of a
+        # mixed source. Defer new extraction or publication to the live worker.
+        if (record.get("live") and not verified_live and
+                (record["status"] == "pending" or
+                 record["status"] == "ready" and record.get("indexed_generation") != record["generation"])):
+            self._put(record, owner, schedule=True)
+            return "pending"
+        if record is old and old["status"] in ("ready", "skip"):
+            if old["status"] == "ready" and old.get("indexed_generation") != old["generation"]:
                 self._assert_lease(incoming["_id"], owner)
                 self.index.publish(old)
-                old["indexed_generation"] = content_hash
+                old["indexed_generation"] = old["generation"]
                 self._put(old, owner)
             return "unchanged"
-        metadata = {k: incoming[k] for k in ("_id", "workspace_id", "channel_id", "channel_name", "thread_ts")}
         # Invalidate in Mongo first so readers can reject stale vectors even if
         # vector deletion fails or the process stops midway.
-        sensitive = conflict or any(m.get("sensitive") or sensitive_text(m["text"]) or sensitive_text(m["display_name"]) for m in messages)
-        too_large = len(json.dumps(messages, ensure_ascii=False).encode()) > MAX_THREAD_BYTES
-        record = {**metadata, "source_hash": content_hash, "status": "pending", "updated_at": now()}
-        if sensitive or too_large:
-            record.update(status="quarantine", reason="sensitive_or_conflicting_content" if sensitive else "thread_too_large")
-            record.pop("source_hash", None)
-        else:
-            record["messages"] = messages
-        self._put(record, owner)
+        if record is not old:
+            self._put(record, owner)
+            # A sparse deletion can race the first write, before the root
+            # is discoverable by messages.ts. Recheck standalone tombstones.
+            if record.get("messages"):
+                staged = merge_thread(self.store, record, record)
+                if staged is not record:
+                    self._put(staged, owner)
+                    record = staged
         self._assert_lease(incoming["_id"], owner)
         self.index.remove(record["_id"])
-        if sensitive or too_large:
-            return "quarantine"
+        if record["status"] in ("removed", "quarantine"):
+            return record["status"]
+        content_hash = record["source_hash"]
+        messages = [m for m in record["messages"] if not m.get("deleted") and not m.get("unverified")]
         if not any(m["ts"] == incoming["thread_ts"] for m in messages):
             return "pending"
         with capture("knowledge_summary") as metrics:
