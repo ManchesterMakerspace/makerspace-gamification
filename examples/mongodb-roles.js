@@ -15,6 +15,8 @@ var LedgerMongoRoles = (() => {
     "members", "slack_users", "shops", "tools", "tool_checkouts", "tool_checkout_requests", "tool_groups",
     "checkout_approvers", "checkout_approver_requests",
     "eventbrite_attendees", "eventbrite_events",
+    // Discussion phases. Omit unused collections, including google_events without a linked calendar.
+    "locations", "invoice_options", "rental_types", "rental_spots", "rentals", "google_events",
     "volunteer_credits", "volunteer_tasks", "volunteer_events", "earned_memberships", "groups", "checkins", "cards",
     "fix_tickets", "fix_ticket_events",
   ];
@@ -28,7 +30,7 @@ var LedgerMongoRoles = (() => {
   // Exactly the collections where MongoStore.indexes() calls create_index().
   const indexedCollections = new Set([
     "ledger_participants", "ledger_inbox", "ledger_outbox", "ledger_evidence",
-    "ledger_awards", "ledger_context", "ledger_relationships", "ledger_quests", "ledger_catalog", "ledger_avatars", "ledger_checkout_suggestions",
+    "ledger_awards", "ledger_context", "ledger_relationships", "ledger_quests", "ledger_catalog", "ledger_avatars", "ledger_checkout_suggestions", "ledger_knowledge",
   ]);
 
   function buildRoles(sourceDatabase = "makerauth", ledgerDatabase = "makerauth") {

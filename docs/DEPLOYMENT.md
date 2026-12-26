@@ -2,6 +2,10 @@
 
 The supplied [compose.yaml](../compose.yaml) runs web ingress, seven independent workers, vLLM and cloudflared by default. Results and interactive workers isolate consolidated DMs and conversations/guidance from routine delivery. Existing Mongo and MQTT remain external dependencies. All commands below run from the repository root on the deployment host.
 
+## Optional makerspace discussion
+
+Follow the [staged rollout and rollback checks](LEDGER_DISCUSSION.md) and [knowledge operations](SLACK_KNOWLEDGE.md). Before enabling a topic, verify the read-only Rails grants, run `ledger init` with the updated Ledger index privileges, check the version 60 prompt override and test Slack DM and channel delivery. Recreate workers to load the new environment. The optional `ledger-knowledge` worker uses the knowledge profile for background indexing. The interactive worker handles separate public and private replies. Existing deployments can leave all new switches unset.
+
 ## Inference host and configuration
 
 Run the complete stack on a Linux ARM64 NVIDIA DGX Spark/GB10 host with Docker Compose v2 and NVIDIA Container Toolkit configured for GPU containers. The [vllm-gb10 project](https://github.com/timothystewart6/vllm-gb10) publishes `ghcr.io/timothystewart6/vllm-gb10`; its image requires an explicit `vllm serve` command. An ordinary Windows/x86 Docker installation does not provide the required GB10 runtime.

@@ -54,7 +54,8 @@ def normalize(value):
 
 
 class QueryTools:
-    def __init__(self, ledger, member, private=True):
+    def __init__(self, ledger, member, private=True, *, source_allowed=None):
+        self.source_allowed = source_allowed
         self.l, self.member, self.private = ledger, member, private
         self.started, self.calls = time.monotonic(), 0
         self.sponsorship_report = None
@@ -66,6 +67,13 @@ class QueryTools:
             raise ValueError("The Ledger query budget is exhausted.")
         with timeout(max(0.001, 30 - (time.monotonic() - self.started))):
             self.l.require_member(self.member)
+            if name in ("search_public_slack", "query_makerspace"):
+                from .discussion_router import configured, current
+                if configured():
+                    raise Denied("The public catalog requires an authorized discussion request.")
+                if not current(self.l.sources.member(self.member)):
+                    # A legacy prompt may already have reserved this tool. Return no data.
+                    return {"status": "unavailable", "results": [], "truncated": False}
             if name == "search_public_slack":
                 if not knowledge_enabled():
                     raise ValueError("Knowledge search is disabled.")
@@ -141,6 +149,8 @@ class QueryTools:
             if any(not isinstance(item.get(k), str) or not item[k] for k in ("channel_id", "thread_ts", "thread_id", "generation")):
                 continue
             source = {k: item[k] for k in ("url", "channel_id", "thread_ts", "thread_id", "generation")}
+            if self.source_allowed and not self.source_allowed(source):
+                continue
             self.knowledge_sources.append(source)
             safe.append({"text": item["text"][:3000], "channel_name": str(item.get("channel_name", ""))[:100],
                          "date_start": str(item.get("date_start", ""))[:30], "date_end": str(item.get("date_end", ""))[:30]})

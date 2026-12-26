@@ -175,6 +175,7 @@ class MongoStore:
         self.db.ledger_catalog.create_index([("kind", 1), ("generation", 1), ("source_id", 1)])
         self.db.ledger_catalog.create_index([("kind", 1), ("generation", 1), ("shop_id", 1), ("source_id", 1)])
         self.db.ledger_catalog.create_index("expires_at", expireAfterSeconds=0)
+        self.db.ledger_knowledge.create_index([("workspace_id", 1), ("channel_id", 1), ("messages.ts", 1)])
         self.db.ledger_relationships.create_index([("kind", 1), ("member_id", 1), ("title_key", 1), ("quest_revision", 1), ("_id", 1)])
         self.db.ledger_relationships.create_index([("kind", 1), ("status", 1), ("grantor", 1), ("at", 1), ("_id", 1)])
         for collection in ("ledger_evidence", "ledger_quests", "ledger_relationships"):
@@ -238,6 +239,10 @@ def matches(doc, query):
                 return False
             continue
         actual = field(doc, key)
+        # Scalar equality against an array of embedded documents, e.g. messages.ts.
+        parent, _, leaf = key.partition(".")
+        if leaf and isinstance(doc.get(parent), list) and not isinstance(val, dict):
+            actual = [field(item, leaf) for item in doc[parent]]
         if isinstance(val, dict):
             for op, target in val.items():
                 if op == "$exists" and (field(doc, key, ...) is not ...) != bool(target):

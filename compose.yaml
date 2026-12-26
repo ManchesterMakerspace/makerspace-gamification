@@ -32,6 +32,10 @@ x-ledger-environment: &ledger-environment
   LEDGER_TOOL_PHOTO_SECRET: ${LEDGER_TOOL_PHOTO_SECRET:-}
   LEDGER_QUEST_REVIEW_CHANNEL_ID: ${LEDGER_QUEST_REVIEW_CHANNEL_ID:-}
   LEDGER_QUEST_CONTEXT_LIMIT: ${LEDGER_QUEST_CONTEXT_LIMIT:-8192}
+  LEDGER_DISCUSSION_TOPICS: ${LEDGER_DISCUSSION_TOPICS:-}
+  GOOGLE_EVENTS_CALENDAR_ID: ${GOOGLE_EVENTS_CALENDAR_ID:-}
+  LEDGER_KNOWLEDGE_LIVE_ENABLED: ${LEDGER_KNOWLEDGE_LIVE_ENABLED:-false}
+  LEDGER_KNOWLEDGE_EXCLUDED_CHANNELS: ${LEDGER_KNOWLEDGE_EXCLUDED_CHANNELS:-}
   LEDGER_KNOWLEDGE_ENABLED: ${LEDGER_KNOWLEDGE_ENABLED:-false}
   LEDGER_KNOWLEDGE_AMBIENT_CHANNELS: ${LEDGER_KNOWLEDGE_AMBIENT_CHANNELS:-}
   LEDGER_EMBEDDING_URL: ${LEDGER_EMBEDDING_URL:-http://ledger-embeddings:80}
@@ -181,6 +185,15 @@ services:
       - *ledger-log-mount
     environment: *ledger-environment
     command: ["ledger", "worker", "--queue", "results"]
+    restart: unless-stopped
+
+  ledger-knowledge:
+    profiles: [knowledge]
+    build: .
+    volumes:
+      - *ledger-log-mount
+    environment: *ledger-environment
+    command: ["ledger", "worker", "--queue", "knowledge"]
     restart: unless-stopped
 
   ledger-interactive:

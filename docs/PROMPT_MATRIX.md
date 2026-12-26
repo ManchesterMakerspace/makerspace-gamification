@@ -1,10 +1,10 @@
 # Prompt Matrix Template: design and operation
 
+Version 60 separates subscription questions, public makerspace information and game access. It keeps personal qualifications and spot availability in DMs. Public knowledge remains independent of personal observation. The three `conversation` variations use version 3. Python controls access, reads, private delivery and evidence checks. Operators using a Google Doc override must copy the complete version 60 matrix and run `/ledger-admin reload-prompts`. Existing reservations retain their policy and text and still undergo delivery checks. See [discussion rollout](LEDGER_DISCUSSION.md).
+
 Version 59 adds beginner checkout recommendations, limits suggestion writing
 to screened actions and broad interests, and includes completed volunteer tasks
-in avatar context. If you use a Google Doc override, copy the complete version
-59 matrix and run `/ledger-admin reload-prompts`. Reserved deliveries keep
-their saved policy and text.
+in avatar context.
 
 Version 58 counts invitations only after Slack confirms private delivery.
 Python maintains the inviter's status DM and the invitation audit with the
@@ -90,7 +90,7 @@ The matrix explicitly covers `ledger`, `member`, `participant`, `nonparticipant`
 
 Admins and board members retain global Ledger administration. Resource managers remain shop-scoped reviewers. Nobody approves their own evidence. Rank and descriptive titles grant no staff or safety authority. Future roles must be added to the canonical matrix, required-role validation, and tests in the same change, as required by [AGENTS.md](../AGENTS.md).
 
-The Ledger speaks as a seasoned leatherbound grimoire: precise, patient, occasionally dry-witted, never cute or coercive. A DM addresses its recipient directly. Shared recognition addresses the community briefly. Bot conversations answer the member's actual question and stay in the authorized thread. Existing registered Ledger channels examine self-directed progress and unaddressed questions. Explicitly configured joined public channels may receive evidence-backed ambient knowledge answers; ordinary ambient chatter receives no reply. Names/Slack mentions and existing bot threads (including bot-authored root posts) receive contextual replies in other joined channels, without unrelated ambient history. Imported public-channel knowledge is historical, untrusted evidence, never authority. Nonparticipants can send/receive kudos and chat about The Ledger, general XP and known shops/tools; optional `/ledger join` invitations confer no consent. Rules, specific ranks and quests are unavailable. Participant conversation facts include only current/lower rank details and next requirements, without future names or inaccessible quests. The conversation path excludes global seed tables and rank/quest examples from inference. Unknown facts receive "I don't know." Safety procedures and human appointments remain outside game authority.
+The Ledger speaks as a seasoned leatherbound grimoire: precise, patient, occasionally dry-witted, never cute or coercive. A DM addresses its recipient directly. Shared recognition addresses the community briefly. Bot conversations answer the member's actual question and stay in the authorized thread. Existing registered Ledger channels examine self-directed progress and unaddressed questions. Explicitly configured joined public channels may receive evidence-backed ambient knowledge answers; ordinary ambient chatter receives no reply. Names/Slack mentions and existing bot threads (including bot-authored root posts) receive contextual replies in other joined channels, without unrelated ambient history. Imported public-channel knowledge is historical, untrusted evidence, never authority. Nonparticipants can send/receive kudos and ask about The Ledger and general XP. Verified members can also ask about public makerspace topics. In both cases, optional `/ledger join` invitations confer no consent. Rules, specific ranks and quests are unavailable. Participant conversation facts include only current/lower rank details and next requirements, without future names or inaccessible quests. The conversation path excludes global seed tables and rank/quest examples from inference. Unknown facts receive "I don't know." Safety procedures and human appointments remain outside game authority.
 
 ## Google Doc configuration
 

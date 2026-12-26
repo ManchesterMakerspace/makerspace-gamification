@@ -37,7 +37,7 @@ def fake_connection(raw, *, status=200, content_type='text/plain; charset=utf-8'
 
 def test_bundled_matrix_codifies_roles_and_seed_economy():
     matrix = bundled_matrix()
-    assert matrix['version'] == '59'
+    assert matrix['version'] == '60'
     assert "Tool photo:100 XP" in matrix["text"]
     root = ElementTree.fromstring(matrix['text'])
     kudos = root.find('kudos').text
@@ -146,6 +146,10 @@ def test_bundled_matrix_codifies_roles_and_seed_economy():
     assert 'regardless of game opt-in' in observer and 'Member opt-out & deployment disable' in observer
     nonparticipant = root.find("roles/role[@id='nonparticipant']").text
     assert 'May send/receive peer kudos' in nonparticipant
+    assert 'published subscriptions' in nonparticipant
+    assert 'active/pending' in root.find("roles/role[@id='member']").text
+    assert 'Public knowledge' in observer
+    assert 'DM only' in privacy
     assert '/ledger preferences opts out without joining' in consent
     assert 'No rules,specific ranks/quests or retained progress disclosure' in nonparticipant
     assert 'persists across upgrades/join/rejoin' in root.find('consent').text

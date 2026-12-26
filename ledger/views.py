@@ -90,7 +90,10 @@ INVITATION_PRIVACY = (
     " After a notice in an approved channel, The Ledger may use the fact that you posted or replied there "
     "in the past 30 days to prioritize a one-time invitation. It ignores the content for this purpose. "
     "Turning off observation also stops automatic invitations. The audit channel records your Slack ID, "
-    "invitation time and response.")
+    "invitation time and response."
+    " Separately, public posts in joined channels and imported public Slack history may inform answers"
+    " with links to the discussion. Turning off personal observation leaves this shared knowledge available."
+    " DMs and private channels are excluded from shared knowledge.")
 
 
 def consent(sponsor=None, *, introduction=None, invitation=None):
