@@ -229,6 +229,26 @@ def digest(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
+def text_only_dataset(dataset):
+    """Filter a verified replay without rebuilding or changing any retained request."""
+    cases, excluded = [], []
+    for case in dataset["cases"]:
+        messages = case["request"]["messages"]
+        if any(isinstance(m.get("content"), list) and any(part["type"] == "image_url" for part in m["content"])
+               for m in messages):
+            excluded.append(case["id"])
+        else:
+            cases.append(case)
+    if len(cases) < 20:
+        raise ValueError(f"Only {len(cases)} text requests remain. Prepare a larger dataset with at least 20 text requests.")
+    if not excluded and dataset.get("text_only"):
+        return dataset
+    sampled = sum(c["source"] == "fictionalized production" for c in cases)
+    return {**dataset, "cases": cases, "sha256": digest(cases), "source_sha256": dataset["sha256"],
+            "sampled": sampled, "skipped": dataset["skipped"] + dataset["sampled"] - sampled,
+            "text_only": True, "excluded_image_ids": excluded}
+
+
 def prepare(count, samples=()):
     if not 20 <= count <= 50:
         raise ValueError("Choose 20–50 prompts")

@@ -16,7 +16,8 @@ from .report import save
 
 CACHE = "/root/.cache/huggingface"
 WORKERS = {"ledger-accounting", "ledger-delivery", "ledger-engagement", "ledger-results",
-           "ledger-avatars", "ledger-interactive", "ledger-channels", "ledger-suggestions", "ledger-web"}
+           "ledger-avatars", "ledger-interactive", "ledger-channels", "ledger-suggestions", "ledger-knowledge",
+           "ledger-web"}
 EXTRAS = {"ledger-anomaly", "metabase-anomaly", "ledger-image"}
 LABEL = "org.makerspace.ledger.benchmark"
 
@@ -52,6 +53,10 @@ else:
     if not response['choices'][0]['message']['content'].strip():
         raise RuntimeError('Empty health response')
 """
+
+
+class DriverError(RuntimeError):
+    """The GB10 host driver is too old for the selected benchmark profiles."""
 
 
 class ControlError(RuntimeError):
@@ -166,10 +171,25 @@ class Server:
 class DockerHost:
     simulated = False
 
-    def __init__(self, candidate=None, baseline=None, startup_timeout=1200):
+    def __init__(self, candidate=None, baseline=None, startup_timeout=1200, *, text_only=False):
         self.candidate, self.baseline = candidate, baseline
         self.startup_timeout = startup_timeout
+        self.text_only = text_only
         self.state = None
+
+    def check_driver(self, gpu):
+        if "GB10" not in gpu:
+            return
+        version = gpu.split(",")[1].strip()
+        major = int(version.split(".")[0])
+        specs = (self.candidate or {}, self.baseline or {})
+        required = max(p.get("gb10_driver", 0) for p in specs)
+        vision = max(p.get("gb10_vision_driver", 0) for p in specs)
+        if major < required:
+            raise DriverError(f"GB10 driver {version} detected. The selected profiles require R{required} or newer.")
+        if not self.text_only and major < vision:
+            raise DriverError(f"GB10 driver {version} detected. Vision requires R{vision} or newer. "
+                              "Use --text-only on both check and run to exclude image prompts.")
 
     def profile(self, spec, current=False):
         model, image, args = spec["model"], spec["image"], spec["args"]
@@ -203,9 +223,7 @@ class DockerHost:
                                        "--format=csv,noheader"], text=True, timeout=10).strip()
         if len(gpu.splitlines()) != 1:
             raise RuntimeError("Expected one GPU")
-        driver = max(p.get("gb10_driver", 0) for p in (self.candidate, self.baseline or {}))
-        if "GB10" in gpu and int(gpu.split(",")[1].split(".")[0]) < driver:
-            raise RuntimeError("This profile requires a newer GB10 driver for vision")
+        self.check_driver(gpu)
         memory.processes()
         web = self.web = service_id("ledger-web")
         info = json.loads(docker("inspect", web))[0]
@@ -253,6 +271,11 @@ class DockerHost:
                                  "args": options}, current=True)
         self.profiles = {"baseline": self.profile(self.baseline) if self.baseline else original,
                          "candidate": self.profile(self.candidate)}
+        if self.text_only:
+            # Only the two temporary servers change. Keep the production launch record intact.
+            for role, profile in self.profiles.items():
+                args = [arg for arg in profile["args"] if arg not in ("--language-model-only", "--no-language-model-only")]
+                self.profiles[role] = {**profile, "args": [*args, "--language-model-only"]}
         # Downloads may take hours. Abort if the services changed under us.
         latest = docker("ps", "-q", "--filter", f"label=com.docker.compose.project={project}").split()
         if set(ids) != set(latest):

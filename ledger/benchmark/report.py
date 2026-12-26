@@ -115,12 +115,17 @@ section{min-width:0;background:#f1f6f7;padding:1em}strong{color:#944111}
 def html(report):
     dataset = report["dataset"]
     title = ("SIMULATION · " if report["simulated"] else "") + "Ledger model comparison"
+    if dataset.get("text_only"):
+        title += " · Text only"
     parts = ['<!doctype html><html lang="en"><meta charset="utf-8">',
              '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">',
              f'<title>{title}</title><style>{STYLE}</style><body><h1>{title}</h1>',
              (f'<p>{display(report["started"])} · {len(dataset["cases"])} prompts · '
               f'{dataset["sampled"]} fictionalized production samples · {dataset["skipped"]} unused samples</p>'),
              f'<p>Restoration <b>{display(report["restoration"])}</b> · {display(report.get("error", ""))}</p>']
+    if dataset.get("text_only"):
+        parts.append(f'<p>{len(dataset["excluded_image_ids"])} image prompts excluded from both models. '
+                     'This comparison does not measure vision.</p>')
     if report["simulated"]:
         parts.append("<strong>Synthetic replies and timings. Use this report to check the harness only.</strong>")
     elif report.get("host", {}).get("cache_volume"):
