@@ -224,7 +224,7 @@ def test_prompt_file_supports_25_and_model_cannot_copy_private_text(env):
     assert variables_for(private, "checkout_suggestion", "member")["join_date"] == "2022-05-13"
     assert not private.keys() & variables_for(private, "rank_up", "shared")["facts"].keys()
     pairs = template["variations"]
-    assert len(pairs) == 16
+    assert len(pairs) == 32
     for count in (25, 32, 33):
         t = deepcopy(template)
         t["variations"] = [dict(pairs[i % 8], id=f"option_{i}") for i in range(count)]

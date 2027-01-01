@@ -42,7 +42,7 @@ independently of inference and game participation. Expired staff remain eligible
 suspended, revoked, merged and unknown memberships do not.
 
 The 32-KiB limit and 512-byte CRLF headroom remain. `anomaly_explain` and
-`anomaly_propose` version 2 retain separate paired prompt variations. Google Doc
+`anomaly_propose` version 3 each provide [12 prompt pairs](PROMPTS.md) outside the matrix. Google Doc
 overrides require the complete current policy and an explicit reload.
 No external document is published automatically.
 See [security analytics](ANOMALY_SECURITY.md) and [Slack access](ANOMALY_SLACK.md).

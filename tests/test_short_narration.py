@@ -223,16 +223,16 @@ def test_packaged_result_styles_and_policy_preserve_schema():
     assert len(TYPES) == len(set(TYPES)) and "community_count" in TYPES
     for audience in AUDIENCES:
         count_template = library_template("community_count", audience)
-        assert len(count_template["variations"]) == 5
+        assert len(count_template["variations"]) == 10
         assert all("{count}" in variant["user"] and "{timeframe}" in variant["user"]
                    for variant in count_template["variations"])
     for kind in ("delivery", "status"):
         for audience in AUDIENCES:
             variants = library_template(kind, audience)["variations"]
-            assert len(variants) == 5
-            assert variants[-1]["id"] == "wry_grimoire"
-            assert "optional" in variants[-1]["system"]
-            assert len({v["user"] for v in variants}) == 5
+            assert len(variants) == 20
+            wry = next(v for v in variants if v["id"] == "wry_grimoire")
+            assert "optional" in wry["system"]
+            assert len({v["user"] for v in variants}) == 20
     matrix = bundled_matrix()
     assert matrix["version"] == "61" and len(matrix["text"].encode()) <= MAX_MATRIX_BYTES
     root = ElementTree.fromstring(matrix["text"])

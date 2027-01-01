@@ -133,7 +133,7 @@ def test_rotation_after_history_expiry_and_changed_interests(env, monkeypatch):
 def test_renaming_a_template_cannot_bypass_exclusion(env, kind):
     _, store, _, composer, *_ = env
     template = library_template(kind, "member")
-    assert len({template_digest(v) for v in template["variations"]}) == 16
+    assert len({template_digest(v) for v in template["variations"]}) == 32
     pair, other = template["variations"][:2]
     template["variations"] = [dict(pair, id="new_identifier"), other]
     composer.choose = lambda choices: choices[0]

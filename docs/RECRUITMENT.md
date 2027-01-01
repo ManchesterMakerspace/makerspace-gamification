@@ -53,7 +53,7 @@ python -m ledger.sponsorship_reminder --days 30 --limit 25 --verbose
 
 Useful options:
 
-- `--variants path.json` selects a JSON variants file. The default sample is `ledger/sponsorship_reminder_variants.json`; it includes never-inviter reminders, previous-inviter reminders, and accepted-invitation thank-you prompts. Initial reminders use the composer's saved prompt selection and never repeat the same variant index twice consecutively for one member; the selected index and timestamp are saved after delivery. The accepted-invitation template is saved with the participant's latest reminder receipt so the follow-up uses that run's selected file.
+- `--variants path.json` selects a JSON variants file. The [default file](../ledger/sponsorship_reminder_variants.json) provides 20 pairs each for first invitations, repeat invitations and thank-you messages after acceptance. Keep version 1 and preserve the order of existing entries because history uses the position in each list. Initial reminders use the composer's saved prompt selection and never repeat the same variant index twice consecutively for one member; the selected index and timestamp are saved after delivery. The accepted-invitation template is saved with the participant's latest reminder receipt so the follow-up uses that run's selected file.
 - `--dry-run` (also `--dryrun`) lists eligible members, planned send/update actions, and the prompt intended for Qwen without sending messages or writing to MongoDB.
 - `--dry-run --generate` generates and displays proposed text instead of the prompt, still without sending or writing.
 - `--limit N` caps the number of participants processed; `--member ID` limits the run to one internal member ID or linked Slack user ID.

@@ -566,7 +566,7 @@ def test_tool_conversation_reserves_prompt_policy_and_reuses_text_on_retry(joine
     w.outbox(job)
     saved = s.get('ledger_outbox', key)
     assert saved['prompt_selection']['matrix']['version'] == composer.matrix.snapshot()['version']
-    assert saved['composed']['prompt_variation'] in ('archivist', 'mentor', 'wry_grimoire')
+    assert saved['composed']['prompt_variation'] == saved['prompt_selection']['template']['variations'][0]['id']
     assert saved['composed']['prompt_scope'] == 'member:' + member(1)
     api.tool_response.reset_mock()
     w.outbox(job)

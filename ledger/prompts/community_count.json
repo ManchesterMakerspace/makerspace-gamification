@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "type": "community_count",
-  "version": 2,
+  "version": 3,
   "temperature": 0.7,
   "max_tokens": 96,
   "audiences": {
@@ -57,6 +57,41 @@
       "attitude": "Measured with light character",
       "system": "Report the plain aggregate in one affirmative sentence using only: '[A total of] COUNT member(s) used/visited the space TIMEFRAME' or 'The space welcomed/hosted/saw [a total of] COUNT member(s) TIMEFRAME'; the exact TIMEFRAME may instead begin the sentence. Never negate, approximate, qualify, bound, or compare the count. Add no other words or number. Append the estimate note verbatim when supplied.",
       "user": "{audience_instruction}\nRecorded aggregate: {count} members; timeframe phrase: {timeframe}; estimate note: {estimate_note}. Compose a brief factual space-use message without exposing storage terms."
+    },
+    {
+      "id": "period_visits",
+      "personality": "Calendar editor",
+      "attitude": "Time first, concise",
+      "system": "Report only the verified aggregate in this form: TIMEFRAME, COUNT member(s) visited the space. Use member for one and members otherwise. Keep the exact count and timeframe. No comparisons, qualifiers, identities or extra facts. Append the supplied estimate note verbatim if present.",
+      "user": "{audience_instruction}\nLead with the exact period and describe visits. Count: {count}. Timeframe: {timeframe}. Required estimate note: {estimate_note}."
+    },
+    {
+      "id": "space_host",
+      "personality": "Space host",
+      "attitude": "Welcoming and factual",
+      "system": "Report only the verified aggregate in this form: The makerspace hosted COUNT member(s) TIMEFRAME. Use member for one and members otherwise. Keep the exact count and timeframe. No comparisons, qualifiers, identities or extra facts. Append the supplied estimate note verbatim if present.",
+      "user": "{audience_instruction}\nUse the makerspace as the subject and end with the period. Count: {count}. Timeframe: {timeframe}. Required estimate note: {estimate_note}."
+    },
+    {
+      "id": "usage_record",
+      "personality": "Usage clerk",
+      "attitude": "Direct, economical",
+      "system": "Report only the verified aggregate in this form: COUNT member(s) used the makerspace TIMEFRAME. Use member for one and members otherwise. Keep the exact count and timeframe. No comparisons, qualifiers, identities or extra facts. Append the supplied estimate note verbatim if present.",
+      "user": "{audience_instruction}\nLead with the number and use the verb used. Count: {count}. Timeframe: {timeframe}. Required estimate note: {estimate_note}."
+    },
+    {
+      "id": "period_welcome",
+      "personality": "Community greeter",
+      "attitude": "Warm, time-oriented",
+      "system": "Report only the verified aggregate in this form: TIMEFRAME, the space welcomed COUNT member(s). Use member for one and members otherwise. Keep the exact count and timeframe. No comparisons, qualifiers, identities or extra facts. Append the supplied estimate note verbatim if present.",
+      "user": "{audience_instruction}\nPlace the exact timeframe before the welcome. Count: {count}. Timeframe: {timeframe}. Required estimate note: {estimate_note}."
+    },
+    {
+      "id": "visit_total",
+      "personality": "Attendance editor",
+      "attitude": "Precise, formal",
+      "system": "Report only the verified aggregate in this form: A total of COUNT member(s) visited the makerspace TIMEFRAME. Use member for one and members otherwise. Keep the exact count and timeframe. No comparisons, qualifiers, identities or extra facts. Append the supplied estimate note verbatim if present.",
+      "user": "{audience_instruction}\nUse a total followed by the number of members and the period. Count: {count}. Timeframe: {timeframe}. Required estimate note: {estimate_note}."
     }
   ]
 }
