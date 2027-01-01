@@ -80,6 +80,12 @@ Known successful kudos destinations are skipped on recovery, with separate DM/sh
 
 No synthetic safety checkouts are written for rank badges. Nonparticipant kudos creates recognition evidence, not a participant profile or XP balance. Context edits replace cached text and deletions remove it. Requests deleted before delivery are suppressed. Opted-out users' cached messages are excluded from subsequent AI context.
 
+### Checkout accounting
+
+The learner's account tracks one active skill per tool. The approver's `teaching` account tracks each valid checkout of another member. Both use the learner's pinned checkout rate, frozen in `ledger_evidence` on first observation regardless of which member reconciles first. If the learner has no Ledger profile, the approver's pinned rates apply and the Ledger saves the rate against the grant alone. Where no saved rate exists, the current tool prerequisites determine the category.
+
+Teaching pays exactly one tenth of that rate. Reconciliation ignores the legacy flat `xp.teaching` value in pinned rulesets and [adjusts old balances silently](ADMINISTRATION.md#pilot-and-recovery-controls). A linked volunteer credit counts toward service without a second XP award.
+
 ## Existing Mongo bindings
 
 Interactive reads use fixed source `$lookup`/`$graphLookup` pipelines, bounded owned quest/history pages and server-side aggregate metrics. Source joins stay within `MLAB_URI`; owned joins stay within `LEDGER_URI`, preserving separate-cluster support. Sanitized shop/tool labels and topology can use a display generation no older than five minutes; live tools, parents, prerequisites, clearances, identity, consent and authority still gate every result. Preparation adds only owned indexes and display/order metadata; [interactive read optimization](QUERY_OPTIMIZATION.md) defines freshness, compatibility and rollout.

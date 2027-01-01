@@ -101,17 +101,18 @@ def test_checkout_rates_credit_precedence_reversal_and_duplicate_reconciliation(
     l.reconcile(m1)
     l.reconcile(m2)
     assert Decimal(l.participant(m1)["xp"]) == 131
-    assert Decimal(l.participant(m2)["xp"]) == 134
-    assert l.participant(m2)["metrics"]["volunteer"] == "0.25"
+    assert Decimal(l.participant(m2)["xp"]) == Decimal("13.1")
+    assert l.participant(m2)["metrics"] == {"checkouts": 0, "shops": 0, "completed_shops": 0,
+                                           "mentoring": 2, "learners": 1, "volunteer": "0.25"}
     l.reconcile(m2)
-    assert Decimal(l.participant(m2)["xp"]) == 134
+    assert Decimal(l.participant(m2)["xp"]) == Decimal("13.1")
     source.data["tool_checkouts"][0]["revoked_at"] = now()
     source.data["volunteer_credits"][0]["reversed"] = True
     source.data["volunteer_credits"].append({"_id": oid(602), "member_id": oid(2), "status": "reversal", "credit_value": -0.25, "reversal_of_id": oid(601)})
     l.reconcile(m1)
     l.reconcile(m2)
     assert Decimal(l.participant(m1)["xp"]) == 100
-    assert Decimal(l.participant(m2)["xp"]) == 67
+    assert Decimal(l.participant(m2)["xp"]) == 10
     assert Decimal(l.participant(m2)["metrics"]["volunteer"]) == 0
 
 
@@ -125,7 +126,79 @@ def test_credit_arrives_before_teaching_and_fractional_credit(joined):
     assert Decimal(l.participant(member)["xp"]) == Decimal("30.5")
     source.data["tool_checkouts"].append({"_id": oid(501), "member_id": oid(1), "tool_id": oid(311), "approved_by_id": oid(2)})
     l.reconcile(member)
-    assert Decimal(l.participant(member)["xp"]) == Decimal("97.5")
+    assert Decimal(l.participant(member)["xp"]) == Decimal("33.6")
+
+
+def test_old_teaching_balance_is_adjusted_once_silently_alongside_a_new_grant(joined):
+    ledger, store, source, *_ = joined
+    learner, approver = str(oid(1)), str(oid(2))
+    old_rules = store.get("ledger_rulesets", "initial")
+    old_rules["xp"]["teaching"] = "67"
+    store.put("ledger_rulesets", old_rules)
+    ledger.reconcile(approver)
+    source.data["tool_checkouts"] = [
+        {"_id": oid(501), "member_id": oid(1), "tool_id": oid(311), "approved_by_id": oid(2)}]
+    ledger.reconcile(learner)
+    old_source = f"teaching:{oid(501)}"
+    ledger.tx("award", approver, old_source, "67", "checkout_granted", historical=True)
+    # The original learner's basic checkout remains worth 31 after a catalog edit.
+    source.data["tools"][0]["prerequisite_ids"] = [oid(321)]
+    source.data["tool_checkouts"].append(
+        {"_id": oid(502), "member_id": oid(1), "tool_id": oid(312), "approved_by_id": oid(2)})
+
+    ledger.reconcile(approver)
+    ledger.reconcile(approver)
+    assert Decimal(ledger.participant(approver)["xp"]) == Decimal("13.1")
+    assert store.get("ledger_rulesets", "initial") == old_rules
+    history = store.select("ledger_awards", {"member_id": approver, "source": old_source})
+    assert {(a["kind"], a["delta"]) for a in history} == {("checkout_granted", "67"), ("correction", "-63.9")}
+    assert not [j for j in store.select("ledger_outbox", {"kind": "message"}) if j["payload"]["type"] == "correction"]
+    result, = store.select("ledger_evidence", {"kind": "notification_summary", "member_id": approver})
+    event, = result["events"]
+    assert event["type"] == "checkout_granted" and Decimal(event["facts"]["xp_change"]) == 10
+    assert event["facts"]["tool_name"] == "Tool1-2"
+
+    source.data["tool_checkouts"][0]["revoked_at"] = now()
+    ledger.reconcile(approver)
+    assert Decimal(ledger.participant(approver)["xp"]) == 10
+    correction, = [j for j in store.select("ledger_outbox", {"kind": "message"}) if j["payload"]["type"] == "correction"]
+    assert correction["payload"]["facts"]["xp_change"] == "-3.1"
+
+
+def test_grant_before_learner_import_uses_learners_pinned_checkout_rate(joined):
+    ledger, store, source, *_ = joined
+    learner, approver = str(oid(1)), str(oid(2))
+    rules = default_rules()
+    rules["_id"] = "learner-rates"
+    rules["xp"]["basic_checkout"] = "42.5"
+    store.put("ledger_rulesets", rules)
+    store.put("ledger_participants", {**ledger.participant(learner), "ruleset": rules["_id"]})
+    source.data["tool_checkouts"] = [
+        {"_id": oid(501), "member_id": oid(1), "tool_id": oid(311), "approved_by_id": oid(2)}]
+    ledger.reconcile(approver)
+    source.data["tools"][0]["prerequisite_ids"] = [oid(321)]
+    ledger.reconcile(learner)
+    ledger.reconcile(approver)
+    assert Decimal(ledger.participant(learner)["xp"]) == Decimal("42.5")
+    assert Decimal(ledger.participant(approver)["xp"]) == Decimal("4.25")
+
+
+def test_grant_for_nonparticipant_keeps_its_rate_without_creating_a_profile(joined):
+    ledger, store, source, *_ = joined
+    approver = str(oid(2))
+    source.data["tools"][2]["open"] = True
+    source.data["tool_checkouts"] = [
+        {"_id": oid(501), "member_id": oid(3), "tool_id": oid(311), "approved_by_id": oid(2)},
+        {"_id": oid(502), "member_id": oid(4), "tool_id": oid(313), "approved_by_id": oid(2)},
+        {"_id": oid(503), "member_id": oid(2), "tool_id": oid(312), "approved_by_id": oid(2)}]
+    ledger.reconcile(approver)
+    source.data["tools"][0]["prerequisite_ids"] = [oid(321)]
+    ledger.reconcile(approver)
+    assert Decimal(ledger.participant(approver)["xp"]) == Decimal("103.1")
+    assert ledger.participant(approver)["metrics"]["mentoring"] == 1
+    assert ledger.participant(str(oid(3))) is None
+    assert not store.get("ledger_evidence", f"checkout_rate:{oid(3)}:{oid(311)}")
+    assert not store.select("ledger_evidence", {"kind": "notification_summary"})
 
 
 def test_silent_accrual_and_historical_import_emit_no_shared_posts(joined):

@@ -154,6 +154,46 @@ def test_game_results_deduplicate_awards_and_keep_unrelated_actions_separate(joi
     assert button["action_id"] == "guidance_next_step" and button["value"] == owner_id
 
 
+def test_checkout_result_recognizes_the_approver_without_learner_narration(joined):
+    ledger, store, source, _, _, slack = joined
+    w = worker(joined)
+    learner, approver = str(oid(1)), str(oid(2))
+    source.data["members"][1]["role"] = "resource_manager"
+    source.data["tools"][1]["name"] = "Laguna Bandsaw"
+    ledger.reconcile(learner)
+    ledger.reconcile(approver)
+    source.data["tool_checkouts"] = [
+        {"_id": oid(501), "member_id": oid(1), "tool_id": oid(312), "approved_by_id": oid(2)}]
+    w.persist_composition.return_value["text"] = "The bandsaw is ready when you are."
+    for member in (learner, approver):
+        ledger.reconcile(member)
+        owner, = store.select("ledger_evidence", {"kind": "notification_summary", "member_id": member})
+        summaries.deliver(w, flush(w, owner["_id"]))
+
+    messages = {call.kwargs["channel"]: call.kwargs["text"] for call in slack.chat_postMessage.call_args_list}
+    assert "Tool skill recorded: Laguna Bandsaw." in messages["DU1"]
+    assert "The bandsaw is ready when you are." in messages["DU1"]
+    assert "You checked another member out on Laguna Bandsaw." in messages["DU2"]
+    assert "You earned 10 XP." in messages["DU2"]
+    assert "Tool skill" not in messages["DU2"] and "ready when you are" not in messages["DU2"]
+
+
+def test_mixed_checkout_result_keeps_roles_distinct_and_skips_the_aside(joined):
+    ledger, _, _, _, _, slack = joined
+    w = worker(joined)
+    member = str(oid(1))
+    owner_id = summaries.collect(ledger, "mixed", member, "checkout_earned",
+                                 {"tool_name": "Lathe", "xp_change": "31"}, "earned")
+    summaries.collect(ledger, "mixed", member, "checkout_granted",
+                      {"tool_name": "Saw & Jig", "xp_change": "3.1"}, "granted")
+    summaries.finish_action(ledger, "mixed")
+    summaries.deliver(w, flush(w, owner_id))
+    text = slack.chat_postMessage.call_args.kwargs["text"]
+    assert "You earned 34.1 XP." in text and "Tool skill recorded: Lathe." in text
+    assert "You checked another member out on Saw &amp; Jig." in text
+    assert "Tool skill recorded: Saw" not in text and "The ink has dried." not in text
+
+
 def test_paused_worker_cancels_game_summary_flush_and_queued_delivery(joined):
     ledger, store, _, _, _, slack = joined
     w = worker(joined)

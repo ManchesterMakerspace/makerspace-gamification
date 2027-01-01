@@ -37,7 +37,7 @@ def fake_connection(raw, *, status=200, content_type='text/plain; charset=utf-8'
 
 def test_bundled_matrix_codifies_roles_and_seed_economy():
     matrix = bundled_matrix()
-    assert matrix['version'] == '60'
+    assert matrix['version'] == '61'
     assert "Tool photo:100 XP" in matrix["text"]
     root = ElementTree.fromstring(matrix['text'])
     kudos = root.find('kudos').text
@@ -125,6 +125,9 @@ def test_bundled_matrix_codifies_roles_and_seed_economy():
     assert 'Sponsor reports append Python tables' in root.find('response').text
     assert 'distinct specialized evidence attempt' in root.find('economy').text
     economy = root.find('economy').text
+    assert '10% of checkout XP' in economy and '3.1 or 10' in economy
+    assert 'no extra XP' in economy
+    assert 'no new skill' in root.find("roles/role[@id='checkout_approver']").text
     assert 'first-approval bonus 0–500 XP,default 100' in economy
     assert '5% of XP actually credited' in economy and 'Round half-up once' in economy
     assert 'no self share or zero record/message' in economy

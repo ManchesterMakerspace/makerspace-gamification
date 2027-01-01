@@ -1,6 +1,8 @@
 # Prompt Matrix Template: design and operation
 
-Version 60 separates subscription questions, public makerspace information and game access. It keeps personal qualifications and spot availability in DMs. Public knowledge remains independent of personal observation. The three `conversation` variations use version 3. Python controls access, reads, private delivery and evidence checks. Operators using a Google Doc override must copy the complete version 60 matrix and run `/ledger-admin reload-prompts`. Existing reservations retain their policy and text and still undergo delivery checks. See [discussion rollout](LEDGER_DISCUSSION.md).
+Version 61 distinguishes earning a checkout from granting one. The learner gains the skill. The approver earns 10% of the checkout rate for teaching. Python renders [results containing a grant](RESULT_SUMMARIES.md) without a generated aside. Linked volunteer credit adds no XP. Operators using a Google Doc override must copy the complete version 61 matrix and run `/ledger-admin reload-prompts`. Existing reservations retain their policy and text and still undergo delivery checks.
+
+Version 60 separates subscription questions, public makerspace information and game access. It keeps personal qualifications and spot availability in DMs. Public knowledge remains independent of personal observation. The three `conversation` variations use version 3. Python controls access, reads, private delivery and evidence checks. See [discussion rollout](LEDGER_DISCUSSION.md).
 
 Version 59 adds beginner checkout recommendations, limits suggestion writing
 to screened actions and broad interests, and includes completed volunteer tasks

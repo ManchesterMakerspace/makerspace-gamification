@@ -203,6 +203,9 @@ def _game_facts(owner):
             line = "Rank reached: " + _label(facts.get("rank", "your next rank")) + "."
         elif kind == "shop_complete":
             line = "Shop completed: " + _label(facts.get("shop", "Shop")) + "."
+        elif kind == "checkout_granted":
+            tool = facts.get("tool_name") or facts.get("tool")
+            line = "You checked another member out" + (" on " + _label(tool) if tool else "") + "."
         elif kind == "boss":
             title = facts.get("quest_title") or facts.get("challenge_title")
             line = ("Boss milestone completed" + (": " + _label(title) if title else "") + "."
@@ -221,7 +224,8 @@ def _game_facts(owner):
             label = facts.get("quest_title") or facts.get("challenge") or kind.replace("_", " ").capitalize()
             line = "Recorded: " + _label(label) + "."
         elif facts.get("tool_name") or facts.get("tool"):
-            line = "Tool skill recorded: " + _label(facts.get("tool_name") or facts["tool"]) + "."
+            prefix = "Tool skill recorded: " if kind == "checkout_earned" else "Tool: "
+            line = prefix + _label(facts.get("tool_name") or facts["tool"]) + "."
         elif facts.get("volunteer_title") or facts.get("title"):
             line = "Recorded: " + _label(facts.get("volunteer_title") or facts["title"]) + "."
         else:
@@ -300,6 +304,10 @@ def flush(worker, job):
                    "type": "delivery" if owner["authorization"] == "peer_kudos" else "status",
                    "audience": "member", "exception": owner["authorization"] == "peer_kudos",
                    "peer_kudos": owner["authorization"] == "peer_kudos"}
+        # A generic status aside can mistake the approver for the learner.
+        # Check all events, including those beyond the displayed achievements.
+        if any(event["type"] == "checkout_granted" for event in owner["events"]):
+            payload["skip_narration"] = True
         enqueue(store, "ledger_outbox", key, "summary_delivery", payload)
         owner.update(snapshot_fingerprint=fingerprint, snapshot_revision=revision, snapshot_job_id=key)
         store.put("ledger_evidence", owner)
@@ -377,7 +385,7 @@ def deliver(worker, job):
         if text is None:
             facts = payload["facts_snapshot"]
             narration = ""
-            if facts["complete"] and facts["successful"]:
+            if facts["complete"] and facts["successful"] and not payload.get("skip_narration"):
                 composed = worker.persist_composition(job, payload["type"], "member", facts,
                     profile="receipt" if owner["authorization"] == "peer_kudos" else "summary")
                 composition = composed

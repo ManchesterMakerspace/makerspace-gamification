@@ -338,6 +338,10 @@ class Ledger:
         delta = amount(desired) - amount(prior["balance"])
         if not delta:
             return False
+        # Reprice an existing grant silently. New grants start at zero and
+        # revocations arrive separately as corrections, so both still notify.
+        if kind == "checkout_granted" and amount(prior["balance"]) > 0:
+            kind, historical = "correction", True
         prior.update(balance=str(desired), revision=prior["revision"] + 1)
         self.store.put("ledger_evidence", prior)
         award_id = f"{key}:{prior['revision']}"
@@ -713,6 +717,29 @@ class Ledger:
             return result
         return self.store.atomic(run)
 
+    def _checkout_rate(self, learner_id, tool, rates, *, grant_id=None):
+        """Freeze the learner's rate whichever side of a checkout reconciles first."""
+        key = f"checkout_rate:{learner_id}:{tool['_id']}"
+        if grant_id is not None:
+            # A nonparticipant has no pinned rules. Keep that grant's rate
+            # separate from any future learner history, even after opt-in.
+            grant_key = f"checkout_rate:grant:{grant_id}"
+            saved = self.store.get("ledger_evidence", grant_key)
+            if saved:
+                return saved["rate"]
+        saved = self.store.get("ledger_evidence", key)
+        if saved:
+            return saved["rate"]
+        if grant_id is not None:
+            learner = self.participant(learner_id)
+            if learner:
+                rates = self.store.get("ledger_rulesets", learner["ruleset"])["xp"]
+            else:
+                key = grant_key
+        rate = rates["checkout" if tool.get("prerequisite_ids") else "basic_checkout"]
+        self.store.put("ledger_evidence", {"_id": key, "kind": "checkout_rate", "rate": rate})
+        return rate
+
     def _reconcile(self, member_id, historical=False, *, action_id=None):
         from .admin_access import sync_review_membership
         sync_review_membership(self, member_id)
@@ -742,13 +769,7 @@ class Ledger:
             tool = self.sources.tool(tool_id)
             if not tool or tool.get("open"):
                 continue
-            # Freeze a tool's XP classification on first observation, not on later catalog edits.
-            class_key = f"checkout_rate:{member_id}:{tool_id}"
-            classification = self.store.get("ledger_evidence", class_key)
-            if not classification:
-                classification = {"_id": class_key, "kind": "checkout_rate", "rate": rates["checkout" if tool.get("prerequisite_ids") else "basic_checkout"]}
-                self.store.put("ledger_evidence", classification)
-            desired[f"checkout:{tool_id}"] = (classification["rate"], "checkout_earned")
+            desired[f"checkout:{tool_id}"] = (self._checkout_rate(member_id, tool, rates), "checkout_earned")
             details[f"checkout:{tool_id}"] = {"tool_name": tool["name"], "shop_name": (self.sources.shop(tool.get("shop_id")) or {}).get("name")}
             metrics["checkouts"] += 1
             shops.add(sid(tool.get("shop_id")))
@@ -756,14 +777,19 @@ class Ledger:
                 self._recruitment(member_id, checkout.get("checked_out_at"), action_id=action_id)
         metrics["shops"] = len(shops - {None})
         taught = self.sources.rows("tool_checkouts", {"approved_by_id": object_id(member_id)})
-        active_taught = [c for c in taught if not c.get("revoked_at") and c.get("member_id") and sid(c.get("member_id")) != member_id
-                        and self.sources.tool(sid(c.get("tool_id"))) and not self.sources.tool(sid(c.get("tool_id"))).get("open")]
-        for checkout in active_taught:
-            desired[f"teaching:{checkout['_id']}"] = (rates["teaching"], "checkout_granted")
-            tool = self.sources.tool(checkout["tool_id"])
-            details[f"teaching:{checkout['_id']}"] = {"tool_name": tool["name"], "shop_name": (self.sources.shop(tool.get("shop_id")) or {}).get("name")}
-            learner_ids.add(sid(checkout.get("member_id")))
-        metrics["mentoring"] = len(active_taught)
+        for checkout in taught:
+            learner_id = sid(checkout.get("member_id"))
+            if checkout.get("revoked_at") or not learner_id or learner_id == member_id:
+                continue
+            tool = self.sources.tool(checkout.get("tool_id"))
+            if not tool or tool.get("open"):
+                continue
+            source = f"teaching:{checkout['_id']}"
+            rate = self._checkout_rate(learner_id, tool, rates, grant_id=checkout["_id"])
+            desired[source] = (amount(rate) / 10, "checkout_granted")
+            details[source] = {"tool_name": tool["name"], "shop_name": (self.sources.shop(tool.get("shop_id")) or {}).get("name")}
+            learner_ids.add(learner_id)
+            metrics["mentoring"] += 1
         credits = self.sources.rows("volunteer_credits", {"member_id": object_id(member_id)})
         # Each original credit has one effective balance. Reversal metadata and offset records
         # describe the same correction; do not subtract them twice.
