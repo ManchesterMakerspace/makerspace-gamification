@@ -12,7 +12,7 @@ RANKS = [
     ("Unconfigured", "", None, {}),
 ]
 METRICS = {"checkouts", "shops", "completed_shops", "mentoring", "learners", "volunteer", "first_build", "boss", "develop_mentor", "stewardship"}
-XP = {"basic_checkout": "31", "checkout": "100", "teaching": "67", "volunteer": "61", "challenge": "100", "boss": "500", "stewardship": "500", "recruitment": "11", "kudos": "17"}
+XP = {"basic_checkout": "31", "checkout": "100", "volunteer": "61", "challenge": "100", "boss": "500", "stewardship": "500", "recruitment": "11", "kudos": "17"}
 
 
 def default_rules():

@@ -123,7 +123,7 @@ Distinct, non-revoked tool clearances count toward current skills. Shop completi
 | --- | ---: |
 | First qualifying checkout with no prerequisites | 31 |
 | First qualifying checkout with prerequisites | 100 |
-| Grant another member a valid checkout | 67 total |
+| Grant another member a valid checkout | 10% of the checkout rate (3.1 or 10 XP) |
 | Approved volunteer credit | 61 per credit, including fractions |
 | Verified learning challenge | 100 once per catalog challenge |
 | Boss Fight / stewardship | 500 instead of another 100 challenge XP |
@@ -132,7 +132,9 @@ Distinct, non-revoked tool clearances count toward current skills. Shop completi
 
 Linked checkout volunteer credit counts toward service but earns no second XP award. Reversals append compensating XP entries. Recruitment requires confirmed sponsorship, first opt-in, and a newly completed verified learning/service milestone; imports, kudos, and repeat opt-ins cannot qualify.
 
-Formal checkout teaching is imported automatically. Other mentoring needs learner acknowledgment and independent verification; workshops count as one session with multiple learners. Developing another mentor requires recorded guidance followed by independently verified teaching. Stewardship requires completed work and usable handoff evidence. Group quests require at least two contributors covering at least two predefined disciplines and individual acceptance. Appointments such as Tool Captain remain human decisions.
+The learner gains the tool skill. The approver earns teaching XP and mentoring credit for helping another member. For example, a checkout worth 31 XP gives the approver 3.1 XP. The Ledger imports both sides automatically and [adjusts earlier teaching awards silently](docs/ADMINISTRATION.md#pilot-and-recovery-controls).
+
+Other mentoring needs learner acknowledgment and independent verification. Workshops count as one session with multiple learners. Developing another mentor requires recorded guidance followed by independently verified teaching. Stewardship requires completed work and usable handoff evidence. Group quests require at least two contributors covering at least two predefined disciplines and individual acceptance. Appointments such as Tool Captain remain human decisions.
 
 ## Kudos
 

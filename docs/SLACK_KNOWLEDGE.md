@@ -44,7 +44,7 @@ temporarily retains received events in the durable inbox until processing;
 terminal configured-channel payloads and Slack messages processed with live collection or enhanced discussion enabled have text, blocks, attachments and
 files removed from the event and its message/previous-message fields.
 
-Update any Google Doc override to the complete [version 60 matrix](PROMPT_MATRIX.md)
+Update any Google Doc override to the complete [current matrix](PROMPT_MATRIX.md)
 and run `/ledger-admin reload-prompts`. Existing reserved deliveries retain their saved
 policy and text; no external document is published automatically.
 

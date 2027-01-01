@@ -4,6 +4,13 @@ New kudos submissions send the giver one compact result DM after all requested d
 
 Positive XP, shop/rank/milestone results, and related unlocks share one private result per action and recipient. A reconciliation pass has a distinct action ID for each member; verified completion and review paths reuse their action ID through advancement. Completed transactions release results immediately. Separate actions remain separate. Corrections, consent/preferences, review requests, conversations, and notices requiring action retain immediate routes. Historical catch-up remains silent. Giver receipts never include recipient progress.
 
+Only the learner gets “Tool skill recorded” for a checkout. The approver sees the XP earned and the tool they helped another member learn. For example, a 100 XP checkout produces this approver DM.
+
+> You earned 10 XP.\
+> You checked another member out on Laguna Bandsaw.
+
+Any result containing a grant skips the optional generated sentence, even if the same result includes a skill the approver earned separately. Recalculating past teaching XP produces no DM.
+
 ## Durable delivery
 
 Summary owners use existing `ledger_evidence`, keyed by action, recipient, authorization class, and game consent generation. They record deduplicated event IDs, a fixed first-event-plus-60-seconds deadline, content revision, and Slack address. Lightweight `summary_flush` jobs reserve immutable `summary_delivery` facts and fingerprints in `ledger_outbox`. Python renders identities, destinations, decimal XP deduplicated by award ID, and verified milestones. Larger bursts use bounded factual lines and an achievements link instead of an oversized Slack message. The duplicate machine-style receipt block is removed.

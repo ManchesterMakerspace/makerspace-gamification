@@ -4,7 +4,7 @@ The supplied [compose.yaml](../compose.yaml) runs web ingress, seven independent
 
 ## Optional makerspace discussion
 
-Follow the [staged rollout and rollback checks](LEDGER_DISCUSSION.md) and [knowledge operations](SLACK_KNOWLEDGE.md). Before enabling a topic, verify the read-only Rails grants, run `ledger init` with the updated Ledger index privileges, check the version 60 prompt override and test Slack DM and channel delivery. Recreate workers to load the new environment. The optional `ledger-knowledge` worker uses the knowledge profile for background indexing. The interactive worker handles separate public and private replies. Existing deployments can leave all new switches unset.
+Follow the [staged rollout and rollback checks](LEDGER_DISCUSSION.md) and [knowledge operations](SLACK_KNOWLEDGE.md). Before enabling a topic, verify the read-only Rails grants, run `ledger init` with the updated Ledger index privileges, check the [current prompt override](PROMPT_MATRIX.md) and test Slack DM and channel delivery. Recreate workers to load the new environment. The optional `ledger-knowledge` worker uses the knowledge profile for background indexing. The interactive worker handles separate public and private replies. Existing deployments can leave all new switches unset.
 
 ## Inference host and configuration
 
