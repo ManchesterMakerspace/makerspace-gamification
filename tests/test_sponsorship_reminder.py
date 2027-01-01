@@ -20,6 +20,20 @@ from ledger.review_notifications import ReviewDeliveryBusy
 from conftest import delivered_sponsorship, oid
 
 
+@pytest.mark.parametrize("category", CATEGORIES)
+def test_default_reminder_prompt_choices(category):
+    choices = load_variants()[category]["variations"]
+    assert len(choices) == len({choice["user"] for choice in choices}) == 20
+    for choice in choices:
+        assert "{audience_instruction}" in choice["user"]
+        if category == "invitation_accepted":
+            assert "{accepter_full_name}" in choice["user"]
+            assert "{ledger_chat_mention}" in choice["user"]
+        else:
+            assert "/kudos" in choice["user"]
+            assert "/ledger sponsor @member" in choice["user"]
+
+
 def options(days, **kwargs):
     return argparse.Namespace(days=days, variants=None, dry_run=kwargs.get("dry_run", False),
         generate=kwargs.get("generate", False), verbose=kwargs.get("verbose", False),

@@ -286,12 +286,17 @@ def test_slack_delivery_rate_limit_applies_to_old_retried_jobs():
     assert state.get("deliveries", "old")["status"] == "pending"
 
 
-def test_prompt_pair_recent_avoidance_and_retry_snapshot():
+@pytest.mark.parametrize("kind", ["anomaly_propose", "anomaly_explain"])
+def test_prompt_pair_recent_avoidance_and_retry_snapshot(kind):
     reports, state, *_ = report_fixture()
-    first = reports.prompt("first", "anomaly_propose", "approved aggregate")
-    second = reports.prompt("second", "anomaly_propose", "approved aggregate")
-    assert first["choice"] != second["choice"]
-    assert reports.prompt("first", "anomaly_propose", "changed") == first
+    first = reports.prompt("first", kind, "approved aggregate")
+    ids = {v["id"] for v in first["template"]["variations"]}
+    for index in range(24):
+        recent = state.get("ai_history", kind)["choices"]
+        eligible = ids.difference(recent)
+        assert len(eligible) >= 2
+        assert reports.prompt(str(index), kind, "approved aggregate")["choice"] in eligible
+    assert reports.prompt("first", kind, "changed") == first
     assert "approved aggregate" in first["prompt"]
     assert "Never write code" in first["system"]
 

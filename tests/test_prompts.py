@@ -8,28 +8,71 @@ import pytest
 from conftest import oid
 from ledger.messages import Composer, default_template
 from ledger.prompt_library import (AUDIENCES, EXAMPLE_FACTS, TYPES, fields_in, library_template,
-                                   render, validate_template, variables_for)
+                                   render, template_digest, validate_template, variables_for)
 from ledger.skills import highest_skill
 from ledger.slack_app import SlackUI
+from ledger.sponsorship_reminder import load_variants
 from ledger.storage import now
 from ledger.worker import Worker
 from test_slack import form
 from test_worker import claim
 
 
-def test_every_type_has_a_packaged_file_and_three_distinct_personalities():
+def test_every_type_has_a_packaged_file():
     folder = Path(__file__).parents[1] / 'ledger/prompts'
     assert {p.stem for p in folder.glob('*.json')} == set(TYPES)
-    for kind in TYPES:
-        for audience in AUDIENCES:
-            template = library_template(kind, audience)
-            validate_template(template, minimum=3)
-            assert len({v['personality'] for v in template['variations']}) >= 3
-            assert len({v['attitude'] for v in template['variations']}) >= 3
-            assert len({v['user'] for v in template['variations']}) >= 3
-            for variation in template['variations']:
-                assert fields_in(variation['user'])
-                assert '{member_full_name}' not in render(variation['user'], variables_for(EXAMPLE_FACTS, kind, audience, template['audience_instruction']))
+
+
+def test_shared_voice_ids_still_have_distinct_instructions_for_each_event():
+    templates = {kind: library_template(kind, 'member') for kind in TYPES}
+    templates.update(load_variants())
+    seen = {}
+    for kind, template in templates.items():
+        for pair in template['variations']:
+            digest = template_digest(pair)
+            assert digest not in seen, (kind, pair['id'], seen[digest])
+            seen[digest] = (kind, pair['id'])
+
+
+@pytest.mark.parametrize('kind', TYPES)
+def test_packaged_choices_are_distinct_and_render_for_each_audience(kind):
+    # Shipped defaults only. Operators can still publish smaller custom sets.
+    target = {'checkout_suggestion': 32, 'checkout_suggestion_beginner': 32,
+              'anomaly_explain': 12, 'anomaly_propose': 12,
+              'avatar': 10, 'community_count': 10}.get(kind, 20)
+    for audience in AUDIENCES:
+        template = library_template(kind, audience)
+        validate_template(template, minimum=target)
+        choices = template['variations']
+        assert len(choices) == target
+        assert len({v['personality'] for v in choices}) >= 3
+        assert len({v['attitude'] for v in choices}) >= 3
+        assert len({v['user'] for v in choices}) == target
+        values = variables_for(EXAMPLE_FACTS, kind, audience, template['audience_instruction'])
+        for variation in choices:
+            assert len(json.dumps(variation, ensure_ascii=False)) <= 3000
+            assert 'audience_instruction' in fields_in(variation['user'])
+            for side in ('system', 'user'):
+                assert '{member_full_name}' not in render(variation[side], values)
+
+
+@pytest.mark.parametrize('kind', ['checkout_earned', 'checkout_granted', 'rank_up', 'shop_complete',
+                                  'first_build', 'challenge', 'boss', 'stewardship', 'develop_mentor',
+                                  'mentoring', 'quest'])
+def test_recognition_has_both_system_humor_and_quieter_voices(kind):
+    choices = library_template(kind, 'member')['variations']
+    comic_ids = {'system_ceremony', 'system_punchline', 'patch_notes', 'loot_auditor',
+                 'bestiary', 'quest_scribe', 'errata', 'oracle', 'inventory',
+                 'loading_tip', 'marginalia', 'bard'}
+    comic = [v for v in choices if v['id'] in comic_ids]
+    assert len(comic) == 12 and len(choices) - len(comic) == 8
+    for pair in comic:
+        assert 'verified' in pair['system'].lower()
+        if kind in ('checkout_earned', 'checkout_granted'):
+            assert {'tool_name', 'shop_name'} <= fields_in(pair['user'])
+        if kind in ('mentoring', 'quest'):
+            assert 'summary' in fields_in(pair['user'])
+            assert 'pending' in (pair['system'] + pair['user']).lower()
 
 
 def test_random_selection_selects_a_complete_paired_prompt_and_metadata(env):
@@ -50,11 +93,13 @@ def test_random_selection_selects_a_complete_paired_prompt_and_metadata(env):
     assert 'never name or hint at any rank' in user['content']
 
 
-@pytest.mark.parametrize('index', range(3))
+@pytest.mark.parametrize('index', range(20))
 def test_each_rank_variation_can_be_selected(env, index):
     _, store, _, _, api, _ = env
+    pair = library_template('rank_up', 'member')['variations'][index]
     result = Composer(store, api, chooser=lambda vs: vs[index]).compose('rank_up', 'member', EXAMPLE_FACTS)
-    assert result['prompt_variation'] == ['archivist', 'mentor', 'wry_grimoire'][index]
+    assert result['prompt_variation'] == pair['id']
+    assert fields_in(pair['user']) == {'audience_instruction', 'member_full_name', 'summary'}
     assert 'Joe Maker' in api.complete.call_args.args[0][-1]['content']
 
 
@@ -96,7 +141,7 @@ def test_published_overrides_legacy_compatibility_and_validation(joined):
     assert 'variations' not in store.get('ledger_message_templates', 'old-version')
     template = default_template('rank_up', 'member')
     version = composer.publish(str(oid(10)), template, ledger.admin)
-    assert len(version['variations']) == 5
+    assert version['variations'] == template['variations']
     assert composer.compose('rank_up', 'member', EXAMPLE_FACTS)['template_version'] == version['_id']
     assert composer.compose('rank_up', 'shared', EXAMPLE_FACTS)['template_version'] != version['_id']
     bad = deepcopy(template)
@@ -199,20 +244,24 @@ def test_kudos_does_not_send_body_or_retained_progress_to_prompt(joined):
         assert 'SECRET_AUTHORED_BODY' not in sent and 'PRIVATE_RETAINED_RANK' not in sent
 
 
-def test_slack_editor_previews_and_publishes_all_variations(joined):
+@pytest.mark.parametrize('kind', ['rank_up', 'checkout_suggestion', 'checkout_suggestion_beginner'])
+def test_slack_editor_previews_and_publishes_all_variations(joined, kind):
     ledger, _, _, composer, _, slack = joined
     ledger.join(str(oid(10)))
     ui = SlackUI(ledger, composer)
-    ui.command({'user_id': 'U10', 'command': '/ledger-admin', 'trigger_id': 'T', 'text': 'template rank_up shared'}, slack)
+    expected = library_template(kind, 'shared')['variations']
+    ui.command({'user_id': 'U10', 'command': '/ledger-admin', 'trigger_id': 'T', 'text': f'template {kind} shared'}, slack)
     editor = slack.views_open.call_args.kwargs['view']
     inputs = {b['element']['action_id']: b['element']['initial_value'] for b in editor['blocks'] if b.get('type') == 'input'}
-    assert len([key for key in inputs if key.startswith('variation_')]) == 5
+    assert len([key for key in inputs if key.startswith('variation_')]) == len(expected)
     assert all(b['element']['max_length'] == 3000 for b in editor['blocks'] if b.get('block_id', '').startswith('variation_'))
     preview = ui.submission(form(editor, inputs, 'U10'), slack)['view']
-    assert all(v in json.dumps(preview) for v in ('archivist', 'mentor', 'wry_grimoire', 'Joe Maker'))
+    assert all(f"*{v['id']}*" in json.dumps(preview) for v in expected)
+    if kind == 'rank_up':
+        assert 'Joe Maker' in json.dumps(preview)
     assert '{member_full_name}' not in json.dumps(preview['blocks'])
     ui.submission(form(preview, {}, 'U10'), slack)
-    assert len(composer.template('rank_up', 'shared')['variations']) == 5
+    assert composer.template(kind, 'shared')['variations'] == expected
 
 
 def test_slack_library_adoption_preserves_override_until_publication(joined):
@@ -229,7 +278,8 @@ def test_slack_library_adoption_preserves_override_until_publication(joined):
     assert all(v in json.dumps(preview) for v in ('archivist', 'mentor', 'wry_grimoire'))
     ui.submission(form(preview, {}, 'U10'), slack)
     published = composer.template('rank_up', 'shared')
-    assert len(published['variations']) == 5 and published['_id'] != previous['_id']
+    assert published['variations'] == library_template('rank_up', 'shared')['variations']
+    assert published['_id'] != previous['_id']
     assert published['library_version'] == library_template('rank_up', 'shared')['library_version']
     assert composer.template('rank_up', 'member').get('_id') is None
 
